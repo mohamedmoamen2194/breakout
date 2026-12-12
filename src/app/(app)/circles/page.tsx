@@ -1,11 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ArrowRight, Compass, Mail, Users } from "lucide-react";
+import { ArrowRight, Compass, Plus, Users } from "lucide-react";
 import { requireUser } from "@/lib/auth/current-user";
 import { db } from "@/lib/db";
 import {
-  acceptCircleInvitationAction,
+  createCircleAction,
   joinCircleAction,
+  manageJoinRequestAction,
+  respondToInvitationAction,
 } from "@/lib/actions/circles";
 import { PageHeader } from "@/components/ui/page-header";
 import { Card } from "@/components/ui/card";
@@ -14,6 +16,8 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Avatar, AvatarGroup } from "@/components/ui/avatar";
 import { EmptyState } from "@/components/ui/empty-state";
 import { SectionHeading } from "@/components/ui/section-heading";
+import { Field, Input, Label } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { formatRelativeTime } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Circles" };
@@ -22,7 +26,7 @@ export default async function CirclesPage() {
   const user = await requireUser();
   const orgId = user.memberships[0]?.organizationId ?? "__none__";
 
-  const [circles, discoverable, invitations] = await Promise.all([
+  const [circles, discoverable, invitations, pendingRequests] = await Promise.all([
     db.circle.findMany({
       where: { memberships: { some: { userId: user.id, status: "ACTIVE" } } },
       include: {
@@ -77,7 +81,19 @@ export default async function CirclesPage() {
       where: { userId: user.id, status: "INVITED" },
       include: { circle: true },
     }),
+    db.circleMembership.findMany({
+      where: { status: "REQUESTED" },
+      include: {
+        circle: { include: { memberships: { where: { status: "ACTIVE", role: "OWNER" } } } },
+        user: { select: { id: true, displayName: true, avatarColor: true, avatarUrl: true } },
+      },
+      orderBy: { joinedAt: "desc" },
+    }),
   ]);
+
+  const isOwnerOfAny = circles.some((c) =>
+    c.memberships.some((m) => m.userId === user.id && m.role === "OWNER"),
+  );
 
   return (
     <div className="space-y-6">
@@ -85,7 +101,61 @@ export default async function CirclesPage() {
         eyebrow="Social coordination"
         title="Circles"
         description="Company circles for colleagues and communities across companies. Break together, talk food, keep it light."
+        actions={
+          <Button size="sm" variant="outline">
+            <Plus className="mr-2 size-4" aria-hidden="true" />
+            Create circle
+          </Button>
+        }
       />
+
+      <Card padding="lg" className="space-y-4">
+        <form action={createCircleAction} className="space-y-4">
+            <Field>
+              <Label htmlFor="circleName">Circle name</Label>
+              <Input
+                id="circleName"
+                name="name"
+                placeholder="Design Lunch Crew"
+                required
+              />
+            </Field>
+            <Field>
+              <Label htmlFor="circleDescription">Description (optional)</Label>
+              <Input
+                id="circleDescription"
+                name="description"
+                placeholder="Daily lunch plans, food polls, and more"
+              />
+            </Field>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field>
+                <Label htmlFor="circleType">Type</Label>
+                <Select name="type" defaultValue="COMMUNITY" required>
+                  <SelectTrigger />
+                  <SelectContent>
+                    <SelectItem value="COMPANY">Company</SelectItem>
+                    <SelectItem value="COMMUNITY">Community</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field>
+                <Label htmlFor="circleVisibility">Visibility</Label>
+                <Select name="visibility" defaultValue="PRIVATE" required>
+                  <SelectTrigger />
+                  <SelectContent>
+                    <SelectItem value="PRIVATE">Private (invite only)</SelectItem>
+                    {orgId !== "__none__" && (
+                      <SelectItem value="ORGANIZATION">Organization only</SelectItem>
+                    )}
+                    <SelectItem value="PUBLIC">Public (discoverable)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+            </div>
+            <Button type="submit">Create circle</Button>
+          </form>
+        </Card>
 
       {invitations.length > 0 ? (
         <section className="space-y-3" aria-label="Invitations">
@@ -114,17 +184,88 @@ export default async function CirclesPage() {
                       </p>
                     </div>
                   </div>
-                  <form action={acceptCircleInvitationAction}>
-                    <input
-                      type="hidden"
-                      name="membershipId"
-                      value={invitation.id}
-                    />
-                    <Button type="submit" size="sm">
-                      <Mail aria-hidden="true" />
-                      Accept invite
-                    </Button>
-                  </form>
+                  <div className="flex items-center gap-2">
+                    <form action={respondToInvitationAction}>
+                      <input
+                        type="hidden"
+                        name="membershipId"
+                        value={invitation.id}
+                      />
+                      <input type="hidden" name="accept" value="true" />
+                      <Button type="submit" size="sm" variant="soft">
+                        Accept
+                      </Button>
+                    </form>
+                    <form action={respondToInvitationAction}>
+                      <input
+                        type="hidden"
+                        name="membershipId"
+                        value={invitation.id}
+                      />
+                      <input type="hidden" name="accept" value="false" />
+                      <Button type="submit" size="sm" variant="outline">
+                        Reject
+                      </Button>
+                    </form>
+                  </div>
+                </Card>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {pendingRequests.length > 0 && isOwnerOfAny ? (
+        <section className="space-y-3" aria-label="Join requests">
+          <SectionHeading title="Join requests" />
+          <ul className="space-y-2">
+            {pendingRequests.map((request) => (
+              <li key={request.id}>
+                <Card
+                  padding="md"
+                  className="flex flex-col gap-3 border-warning-container/20 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="flex items-center gap-3">
+                    <span
+                      className="flex size-11 items-center justify-center rounded-xl font-display font-bold text-white"
+                      style={{ backgroundColor: request.circle.avatarColor }}
+                      aria-hidden="true"
+                    >
+                      {request.circle.name.slice(0, 1)}
+                    </span>
+                    <div>
+                      <p className="text-sm font-semibold text-on-surface">
+                        {request.user.displayName}
+                      </p>
+                      <p className="text-xs text-on-surface-variant">
+                        Wants to join {request.circle.name}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <form action={manageJoinRequestAction}>
+                      <input
+                        type="hidden"
+                        name="membershipId"
+                        value={request.id}
+                      />
+                      <input type="hidden" name="accept" value="true" />
+                      <Button type="submit" size="sm" variant="soft">
+                        Accept
+                      </Button>
+                    </form>
+                    <form action={manageJoinRequestAction}>
+                      <input
+                        type="hidden"
+                        name="membershipId"
+                        value={request.id}
+                      />
+                      <input type="hidden" name="accept" value="false" />
+                      <Button type="submit" size="sm" variant="outline">
+                        Reject
+                      </Button>
+                    </form>
+                  </div>
                 </Card>
               </li>
             ))}
@@ -146,7 +287,7 @@ export default async function CirclesPage() {
           <EmptyState
             icon={<Users />}
             title="You are not in a circle yet"
-            description="Join a community below, or ask a teammate for an invitation. Circles make shared breaks and lunch plans easy."
+            description="Create a circle below, join a community, or ask a teammate for an invitation. Circles make shared breaks and lunch plans easy."
           />
         ) : (
           <ul className="grid gap-4 sm:grid-cols-2">

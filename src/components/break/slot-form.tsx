@@ -37,7 +37,7 @@ export function SlotForm({
     <form action={formAction} className="space-y-3">
       {slot ? <input type="hidden" name="id" value={slot.id} /> : null}
 
-      <div className={compact ? "grid gap-3 sm:grid-cols-2" : "grid gap-3 sm:grid-cols-[1fr_1fr] lg:grid-cols-[1fr_1fr_1.4fr_auto]"}>
+      <div className={compact ? "grid items-start gap-3 sm:grid-cols-2" : "grid items-start gap-3 sm:grid-cols-[1fr_1fr] lg:grid-cols-[1fr_1fr_1.4fr_auto]"}>
         <Field>
           <Label htmlFor={`time-${slot?.id ?? "new"}`}>Start time</Label>
           <TimePicker

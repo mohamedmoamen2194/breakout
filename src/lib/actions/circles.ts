@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/current-user";
+import { destroySession } from "@/lib/auth/session";
 
 export type MessageActionState = {
   error: string | null;
@@ -167,4 +168,186 @@ export async function acceptCircleInvitationAction(
   revalidatePath("/circles");
   revalidatePath("/home");
   redirect(`/circles/${membership.circleId}`);
+}
+
+const circleSchema = z.object({
+  name: z.string().trim().min(2, "Enter a circle name.").max(60, "Too long."),
+  description: z.string().trim().max(280, "Keep the description under 280 characters.").optional(),
+  type: z.enum(["COMPANY", "COMMUNITY"]),
+  visibility: z.enum(["PRIVATE", "ORGANIZATION", "PUBLIC"]),
+});
+
+async function requireOwner(userId: string, circleId: string) {
+  const membership = await db.circleMembership.findUnique({
+    where: { circleId_userId: { circleId, userId } },
+  });
+  return membership && membership.role === "OWNER" && membership.status === "ACTIVE"
+    ? membership
+    : null;
+}
+
+export async function createCircleAction(
+  formData: FormData,
+): Promise<void> {
+  const user = await requireUser();
+  const parsed = circleSchema.safeParse({
+    name: formData.get("name"),
+    description: formData.get("description") ?? "",
+    type: formData.get("type"),
+    visibility: formData.get("visibility"),
+  });
+
+  if (!parsed.success) {
+    return;
+  }
+
+  const membership = user.memberships[0];
+  const organizationId = membership?.organizationId ?? null;
+
+  if (parsed.data.visibility === "ORGANIZATION" && !organizationId) {
+    return;
+  }
+
+  const circle = await db.circle.create({
+    data: {
+      name: parsed.data.name,
+      description: parsed.data.description || null,
+      type: parsed.data.type,
+      visibility: parsed.data.visibility,
+      organizationId,
+      ownerId: user.id,
+      memberships: {
+        create: {
+          userId: user.id,
+          role: "OWNER",
+          status: "ACTIVE",
+        },
+      },
+    },
+  });
+
+  revalidatePath("/circles");
+  revalidatePath("/home");
+  redirect(`/circles/${circle.id}`);
+}
+
+export async function inviteCircleMembersAction(
+  formData: FormData,
+): Promise<void> {
+  const user = await requireUser();
+  const circleId = formData.get("circleId");
+  const userIds = formData.getAll("userIds") as string[];
+
+  if (typeof circleId !== "string" || !circleId || userIds.length === 0) {
+    return;
+  }
+
+  const owner = await requireOwner(user.id, circleId);
+  if (!owner) {
+    return;
+  }
+
+  const circle = await db.circle.findUnique({
+    where: { id: circleId },
+    include: { memberships: { where: { status: "ACTIVE" } } },
+  });
+  if (!circle) {
+    return;
+  }
+
+  const existingMemberIds = new Set(circle.memberships.map((m) => m.userId));
+  const orgId = circle.organizationId;
+
+  const usersToInvite = await db.user.findMany({
+    where: {
+      id: { in: userIds },
+      memberships: orgId
+        ? { some: { organizationId: orgId, status: "ACTIVE" } }
+        : undefined,
+    },
+  });
+
+  const invites = usersToInvite.filter((u) => !existingMemberIds.has(u.id));
+
+  await db.circleMembership.createMany({
+    data: invites.map((u) => ({
+      circleId,
+      userId: u.id,
+      role: "MEMBER",
+      status: "INVITED",
+    })),
+    skipDuplicates: true,
+  });
+
+  revalidatePath(`/circles/${circleId}`);
+  revalidatePath("/circles");
+}
+
+export async function respondToInvitationAction(
+  formData: FormData,
+): Promise<void> {
+  const user = await requireUser();
+  const membershipId = formData.get("membershipId");
+  const accept = formData.get("accept") === "true";
+
+  if (typeof membershipId !== "string" || !membershipId) return;
+
+  const membership = await db.circleMembership.findFirst({
+    where: { id: membershipId, userId: user.id, status: "INVITED" },
+    include: { circle: true },
+  });
+
+  if (!membership) return;
+
+  if (accept) {
+    await db.circleMembership.update({
+      where: { id: membership.id },
+      data: { status: "ACTIVE", joinedAt: new Date() },
+    });
+    redirect(`/circles/${membership.circleId}`);
+  } else {
+    await db.circleMembership.delete({
+      where: { id: membership.id },
+    });
+    redirect("/circles");
+  }
+}
+
+export async function manageJoinRequestAction(
+  formData: FormData,
+): Promise<void> {
+  const user = await requireUser();
+  const membershipId = formData.get("membershipId");
+  const accept = formData.get("accept") === "true";
+
+  if (typeof membershipId !== "string" || !membershipId) return;
+
+  const membership = await db.circleMembership.findFirst({
+    where: { id: membershipId, status: "REQUESTED" },
+    include: { circle: true },
+  });
+
+  if (!membership) return;
+
+  const owner = await requireOwner(user.id, membership.circleId);
+  if (!owner) return;
+
+  if (accept) {
+    await db.circleMembership.update({
+      where: { id: membership.id },
+      data: { status: "ACTIVE", joinedAt: new Date() },
+    });
+  } else {
+    await db.circleMembership.delete({
+      where: { id: membership.id },
+    });
+  }
+
+  revalidatePath(`/circles/${membership.circleId}`);
+  redirect(`/circles/${membership.circleId}`);
+}
+
+export async function logoutAction(): Promise<void> {
+  await destroySession();
+  redirect("/login");
 }

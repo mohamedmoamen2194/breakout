@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Check,
   MessageSquare,
+  Mail,
   ShoppingBag,
   Sparkles,
   Utensils,
@@ -12,11 +13,15 @@ import {
 } from "lucide-react";
 import { requireUser } from "@/lib/auth/current-user";
 import { db } from "@/lib/db";
-import { votePollAction } from "@/lib/actions/circles";
+import {
+  inviteCircleMembersAction,
+  manageJoinRequestAction,
+  votePollAction,
+} from "@/lib/actions/circles";
 import { PageHeader } from "@/components/ui/page-header";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { buttonVariants } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Avatar, AvatarGroup } from "@/components/ui/avatar";
 import { SectionHeading } from "@/components/ui/section-heading";
 import { MessageComposer } from "@/components/circles/message-composer";
@@ -137,6 +142,36 @@ export default async function CircleDetailPage({
     notFound();
   }
 
+  const isOwner = circle.ownerId === user.id;
+
+  const orgMembers = isOwner && circle.organizationId
+    ? await db.user.findMany({
+        where: {
+          memberships: {
+            some: { organizationId: circle.organizationId, status: "ACTIVE" },
+          },
+          circleMemberships: { none: { circleId: circle.id } },
+        },
+        select: {
+          id: true,
+          displayName: true,
+          avatarColor: true,
+          avatarUrl: true,
+        },
+        orderBy: { displayName: "asc" },
+      })
+    : [];
+
+  const pendingRequests = isOwner
+    ? await db.circleMembership.findMany({
+        where: { circleId: circle.id, status: "REQUESTED" },
+        include: {
+          user: { select: { id: true, displayName: true, avatarColor: true, avatarUrl: true } },
+        },
+        orderBy: { joinedAt: "asc" },
+      })
+    : [];
+
   const messages = [...circle.messages].reverse();
   const memberIds = circle.memberships.map((membership) => membership.userId);
 
@@ -236,6 +271,98 @@ export default async function CircleDetailPage({
           size="xs"
         />
       </div>
+
+      {isOwner && orgMembers.length > 0 && (
+        <Card padding="lg" className="space-y-4">
+          <form action={inviteCircleMembersAction} className="space-y-3">
+            <input type="hidden" name="circleId" value={circle.id} />
+            <SectionHeading title="Invite members" />
+            <p className="text-xs text-on-surface-variant">
+              Select people from your organization to invite to this circle.
+            </p>
+            <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-4">
+              {orgMembers.map((member) => (
+                <label key={member.id} className="flex flex-col items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    name="userIds"
+                    value={member.id}
+                    className="rounded border-outline-variant bg-surface-container-lowest text-primary"
+                  />
+                  <Avatar
+                    name={member.displayName}
+                    src={member.avatarUrl}
+                    color={member.avatarColor}
+                    size="xs"
+                    className="shrink-0"
+                  />
+                  <span className="text-xs truncate text-on-surface">{member.displayName}</span>
+                </label>
+              ))}
+            </div>
+            <Button type="submit">
+              <Mail className="mr-2 size-4" aria-hidden="true" />
+              Send invitations
+            </Button>
+          </form>
+        </Card>
+      )}
+
+      {isOwner && pendingRequests.length > 0 && (
+        <Card padding="lg" className="space-y-4">
+          <SectionHeading title="Join requests" />
+          <p className="text-xs text-on-surface-variant">
+            People who have asked to join this circle. Accept or decline below.
+          </p>
+          <ul className="space-y-2">
+            {pendingRequests.map((request) => (
+              <li key={request.id} className="flex items-center justify-between gap-3 p-2 rounded-lg border border-outline-variant bg-surface-container-lowest">
+                <div className="flex items-center gap-3">
+                  <Avatar
+                    name={request.user.displayName}
+                    src={request.user.avatarUrl}
+                    color={request.user.avatarColor}
+                    size="sm"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-on-surface">
+                      {request.user.displayName}
+                    </p>
+                    <p className="text-xs text-on-surface-variant">
+                      Wants to join {circle.name}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <form action={manageJoinRequestAction}>
+                    <input type="hidden" name="membershipId" value={request.id} />
+                    <input type="hidden" name="accept" value="true" />
+                    <Button type="submit" size="sm" variant="soft">
+                      Accept
+                    </Button>
+                  </form>
+                  <form action={manageJoinRequestAction}>
+                    <input type="hidden" name="membershipId" value={request.id} />
+                    <input type="hidden" name="accept" value="false" />
+                    <Button type="submit" size="sm" variant="outline">
+                      Reject
+                    </Button>
+                  </form>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+
+      {!isOwner && pendingRequests.length > 0 && (
+        <Card padding="lg" className="space-y-4 border-warning-container/20 bg-warning-container/5">
+          <SectionHeading title="Your join request is pending" />
+          <p className="text-sm text-on-surface-variant">
+            The circle owner will review your request to join {circle.name}.
+          </p>
+        </Card>
+      )}
 
       <div className="flex flex-col gap-5 lg:grid lg:grid-cols-[1.5fr_1fr] lg:items-start">
         <div className="contents lg:block lg:space-y-5">
