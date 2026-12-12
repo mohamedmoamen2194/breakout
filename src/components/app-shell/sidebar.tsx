@@ -48,7 +48,7 @@ export function Sidebar({
   const pathname = usePathname();
 
   return (
-    <aside className="sticky top-0 hidden h-dvh w-[268px] shrink-0 flex-col border-r border-outline-variant bg-background px-5 py-6 lg:flex">
+    <aside className="fixed top-0 hidden h-dvh w-[268px] shrink-0 flex-col border-r border-outline-variant bg-background px-5 py-6 lg:flex">
       <Link href="/home" className="px-1" aria-label="BreakOut home">
         <Logo height={30} />
       </Link>

@@ -49,7 +49,7 @@ export const metadata: Metadata = {
   },
   icons: {
     icon: [
-      { url: "/outline_logo_revers.svg", type: "image/svg+xml" },
+      { url: "/PWA_icon.svg", type: "image/svg+xml" },
       { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
     ],
     apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180" }],

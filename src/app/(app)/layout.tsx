@@ -37,7 +37,7 @@ export default async function AppLayout({
         unreadCount={unreadCount}
       />
 
-      <div className="flex min-h-dvh min-w-0 flex-1 flex-col">
+        <div className="flex min-h-dvh min-w-0 flex-1 flex-col lg:pl-[268px]">
         <MobileHeader
           user={{
             displayName: user.displayName,
