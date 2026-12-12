@@ -65,6 +65,9 @@ export async function loginAction(
   _previous: AuthState,
   formData: FormData,
 ): Promise<AuthState> {
+  let userId = "";
+  let userEmail = "";
+
   try {
     const parsed = loginSchema.safeParse({
       email: formData.get("email"),
@@ -91,22 +94,28 @@ export async function loginAction(
       return { error: "This account is not available right now." };
     }
 
+    userId = user.id;
+    userEmail = user.email;
+
     await db.user.update({
       where: { id: user.id },
       data: { lastLoginAt: new Date() },
     });
-
-    await createSession({ userId: user.id, email: user.email });
-    redirect("/home");
   } catch {
     return { error: "Unable to sign in. Please try again." };
   }
+
+  await createSession({ userId, email: userEmail });
+  redirect("/home");
 }
 
 export async function registerAction(
   _previous: AuthState,
   formData: FormData,
 ): Promise<AuthState> {
+  let userId = "";
+  let userEmail = "";
+
   try {
     const parsed = registerSchema.safeParse({
       displayName: formData.get("displayName"),
@@ -197,11 +206,14 @@ export async function registerAction(
       },
     });
 
-    await createSession({ userId: user.id, email: user.email });
-    redirect("/home");
+    userId = user.id;
+    userEmail = user.email;
   } catch {
     return { error: "Unable to create account. Please try again." };
   }
+
+  await createSession({ userId, email: userEmail });
+  redirect("/home");
 }
 
 export async function getOrganizations() {

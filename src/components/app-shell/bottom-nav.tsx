@@ -41,7 +41,7 @@ export function BottomNav({ unreadCount }: { unreadCount: number }) {
     <nav
       key={pageKey}
       aria-label="Primary"
-      className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 w-auto max-w-[720px] rounded-2xl border border-outline-variant bg-background/90 backdrop-blur-md shadow-xl p-1 lg:hidden transition-all duration-300 animate-in fade-in slide-in-from-bottom-2 duration-300"
+      className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 w-auto max-w-[960px] rounded-2xl border border-outline-variant bg-background/90 backdrop-blur-md shadow-xl p-1 lg:hidden transition-all duration-300 animate-in fade-in slide-in-from-bottom-2 duration-300"
       data-page={pageKey}
     >
       <ul className="safe-bottom flex w-full items-stretch justify-between mx-auto px-3">
