@@ -80,8 +80,12 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
 
     React.useEffect(() => {
       document.addEventListener("mousedown", handleClickOutside);
-      return () =>
+      const handleScroll = () => setOpen(false);
+      window.addEventListener("scroll", handleScroll, true);
+      return () => {
         document.removeEventListener("mousedown", handleClickOutside);
+        window.removeEventListener("scroll", handleScroll, true);
+      };
     }, [handleClickOutside]);
 
     return (
@@ -233,7 +237,7 @@ interface SelectItemProps
 
 const SelectItem = React.forwardRef<HTMLButtonElement, SelectItemProps>(
   ({ value, className, children, ...props }, ref) => {
-    const { setValue, disabled, onValueChange } = useSelectContext();
+    const { setValue, setOpen, disabled, onValueChange } = useSelectContext();
     return (
       <button
         ref={ref}
@@ -243,6 +247,7 @@ const SelectItem = React.forwardRef<HTMLButtonElement, SelectItemProps>(
         disabled={disabled}
         onClick={() => {
           setValue(value);
+          setOpen(false);
           onValueChange?.(value);
         }}
         className={cn(
