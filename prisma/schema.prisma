@@ -1,0 +1,595 @@
+// Breakroom data model — foundation milestone.
+// Decisions and known TBDs are documented in docs/DECISIONS.md.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum OrgRole {
+  OWNER
+  ADMIN
+  MANAGER
+  EMPLOYEE
+}
+
+enum MembershipStatus {
+  INVITED
+  ACTIVE
+  SUSPENDED
+  REMOVED
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  EXPIRED
+  REVOKED
+}
+
+enum BreakSessionStatus {
+  RUNNING
+  COMPLETED
+  CANCELLED
+}
+
+enum BreakSlotStatus {
+  PLANNED
+  CONSUMED
+  CANCELLED
+}
+
+enum CircleType {
+  COMPANY
+  COMMUNITY
+}
+
+enum CircleVisibility {
+  PRIVATE
+  ORGANIZATION
+  PUBLIC
+}
+
+enum CircleMemberRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum CircleMemberStatus {
+  ACTIVE
+  INVITED
+  REQUESTED
+  LEFT
+  REMOVED
+}
+
+enum MessageType {
+  TEXT
+  SYSTEM
+  FOOD_SUGGESTION
+  POLL
+  GROUP_BREAK
+}
+
+enum PollStatus {
+  OPEN
+  CLOSED
+  FINALIZED
+}
+
+enum GroupOrderStatus {
+  DRAFT
+  CONFIRMED
+}
+
+enum AvailabilityStatus {
+  AVAILABLE
+  ON_BREAK
+  BUSY
+  AWAY
+}
+
+enum AvailabilityAudience {
+  CIRCLE
+  ORGANIZATION
+}
+
+enum NotificationType {
+  BREAK_STARTED
+  BREAK_WARNING
+  BREAK_OVERTIME
+  BREAK_COMPLETED
+  ALLOWANCE_EXCEEDED
+  CIRCLE_MESSAGE
+  CIRCLE_INVITATION
+  JOIN_REQUEST
+  JOIN_REQUEST_DECISION
+  FOOD_SUGGESTION
+  POLL_FINALIZED
+  GROUP_BREAK
+  GROUP_ORDER_SUMMARY
+}
+
+enum PolicyTargetType {
+  ORGANIZATION
+  DEPARTMENT
+  TEAM
+  EMPLOYEE
+}
+
+// ---------------------------------------------------------------------------
+// Identity and organization
+// ---------------------------------------------------------------------------
+
+model User {
+  id              String     @id @default(cuid())
+  email           String     @unique
+  passwordHash    String
+  displayName     String
+  status          UserStatus @default(ACTIVE)
+  avatarUrl       String?
+  avatarColor     String     @default("#D9381E")
+  jobTitle        String?
+  timezone        String     @default("UTC")
+  emailVerifiedAt DateTime?
+  lastLoginAt     DateTime?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  profile                 UserProfile?
+  personalSettings        PersonalBreakSettings?
+  memberships             OrganizationMembership[]
+  breakSlots              BreakSlot[]
+  breakSessions           BreakSession[]
+  ownedCircles            Circle[]                 @relation("CircleOwner")
+  circleMemberships       CircleMembership[]
+  messages                Message[]
+  reactions               MessageReaction[]
+  foodSuggestions         FoodSuggestion[]
+  createdPolls            Poll[]                   @relation("PollCreator")
+  pollVotes               PollVote[]
+  createdSummaries        GroupOrderSummary[]
+  orderItems              GroupOrderItem[]
+  availabilities          Availability[]
+  notifications           Notification[]
+  notificationPreferences NotificationPreference[]
+
+  @@index([status])
+}
+
+model UserProfile {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  bio             String?
+  locale          String   @default("en")
+  themePreference String   @default("system")
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  status    String   @default("ACTIVE")
+  timezone  String   @default("UTC")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  memberships      OrganizationMembership[]
+  departments      Department[]
+  teams            Team[]
+  invitations      Invitation[]
+  breakPolicies    BreakPolicy[]
+  breakSessions    BreakSession[]
+  circles          Circle[]
+  auditLogs        AuditLog[]
+}
+
+model OrganizationMembership {
+  id             String           @id @default(cuid())
+  organizationId String
+  userId         String
+  role           OrgRole          @default(EMPLOYEE)
+  status         MembershipStatus @default(ACTIVE)
+  joinedAt       DateTime         @default(now())
+  endedAt        DateTime?
+  createdAt      DateTime         @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+}
+
+model Department {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  teams        Team[]
+  memberships  EmployeeDepartment[]
+
+  @@unique([organizationId, name])
+}
+
+model Team {
+  id             String   @id @default(cuid())
+  organizationId String
+  departmentId   String?
+  name           String
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  department   Department?  @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+
+  @@unique([organizationId, name])
+}
+
+model EmployeeDepartment {
+  id           String @id @default(cuid())
+  userId       String
+  departmentId String
+
+  @@unique([userId, departmentId])
+  department Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+}
+
+model Invitation {
+  id             String           @id @default(cuid())
+  organizationId String
+  email          String
+  inviterUserId  String?
+  tokenHash      String           @unique
+  role           OrgRole          @default(EMPLOYEE)
+  status         InvitationStatus @default(PENDING)
+  expiresAt      DateTime
+  acceptedAt     DateTime?
+  createdAt      DateTime         @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, status])
+}
+
+// ---------------------------------------------------------------------------
+// Break policy, planning and sessions
+// ---------------------------------------------------------------------------
+
+model BreakPolicy {
+  id                     String    @id @default(cuid())
+  organizationId         String?
+  name                   String
+  dailyAllowanceMinutes  Int       @default(60)
+  warningThresholdMinutes Int      @default(5)
+  allowUnscheduledBreaks Boolean   @default(true)
+  allowOverlappingSlots  Boolean   @default(false)
+  effectiveFrom          DateTime  @default(now())
+  effectiveUntil         DateTime?
+  createdById            String?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  organization Organization?       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assignments  PolicyAssignment[]
+  slots        BreakSlot[]
+  sessions     BreakSession[]
+
+  @@index([organizationId])
+}
+
+model PolicyAssignment {
+  id            String           @id @default(cuid())
+  policyId      String
+  targetType    PolicyTargetType
+  targetId      String?
+  effectiveFrom DateTime         @default(now())
+  effectiveUntil DateTime?
+  assignedById  String?
+  createdAt     DateTime         @default(now())
+
+  policy BreakPolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
+
+  @@index([policyId])
+  @@index([targetType, targetId])
+}
+
+model PersonalBreakSettings {
+  id                    String   @id @default(cuid())
+  userId                String   @unique
+  dailyAllowanceMinutes Int      @default(60)
+  warningThresholdMinutes Int    @default(5)
+  allowUnscheduledBreaks Boolean @default(true)
+  timezone              String   @default("UTC")
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model BreakSlot {
+  id                     String          @id @default(cuid())
+  userId                 String
+  breakPolicyId          String?
+  day                    DateTime        @db.Date
+  plannedStart           DateTime
+  plannedDurationMinutes Int
+  note                   String?
+  status                 BreakSlotStatus @default(PLANNED)
+  createdAt              DateTime        @default(now())
+  updatedAt              DateTime        @updatedAt
+
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  breakPolicy BreakPolicy?  @relation(fields: [breakPolicyId], references: [id], onDelete: SetNull)
+  sessions    BreakSession[]
+
+  @@index([userId, day])
+}
+
+model BreakSession {
+  id                     String             @id @default(cuid())
+  userId                 String
+  organizationId         String?
+  breakSlotId            String?
+  breakPolicyId          String?
+  startedAt              DateTime
+  endedAt                DateTime?
+  plannedDurationMinutes Int?
+  actualDurationMinutes  Int?
+  status                 BreakSessionStatus @default(RUNNING)
+  createdAt              DateTime           @default(now())
+  updatedAt              DateTime           @updatedAt
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  breakSlot    BreakSlot?    @relation(fields: [breakSlotId], references: [id], onDelete: SetNull)
+  breakPolicy  BreakPolicy?  @relation(fields: [breakPolicyId], references: [id], onDelete: SetNull)
+
+  @@index([userId, startedAt])
+  @@index([status])
+}
+
+// ---------------------------------------------------------------------------
+// Circles, chat and social coordination
+// ---------------------------------------------------------------------------
+
+model Circle {
+  id             String           @id @default(cuid())
+  name           String
+  description    String?
+  type           CircleType
+  visibility     CircleVisibility @default(PRIVATE)
+  organizationId String?
+  ownerId        String
+  avatarColor    String           @default("#B51D04")
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  owner        User          @relation("CircleOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+
+  memberships     CircleMembership[]
+  messages        Message[]
+  foodSuggestions FoodSuggestion[]
+  polls           Poll[]
+  orderSummaries  GroupOrderSummary[]
+
+  @@index([type, visibility])
+}
+
+model CircleMembership {
+  id       String             @id @default(cuid())
+  circleId String
+  userId   String
+  role     CircleMemberRole   @default(MEMBER)
+  status   CircleMemberStatus @default(ACTIVE)
+  joinedAt DateTime           @default(now())
+  leftAt   DateTime?
+
+  circle Circle @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([circleId, userId])
+  @@index([userId, status])
+}
+
+model Message {
+  id        String      @id @default(cuid())
+  circleId  String
+  senderId  String
+  type      MessageType @default(TEXT)
+  body      String
+  createdAt DateTime    @default(now())
+
+  circle    Circle            @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  sender    User              @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  reactions MessageReaction[]
+
+  @@index([circleId, createdAt])
+}
+
+model MessageReaction {
+  id        String   @id @default(cuid())
+  messageId String
+  userId    String
+  reaction  String
+  createdAt DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId, reaction])
+}
+
+model FoodSuggestion {
+  id             String   @id @default(cuid())
+  circleId       String
+  suggestedById  String
+  name           String
+  note           String?
+  priceCents     Int?
+  currency       String?
+  createdAt      DateTime @default(now())
+
+  circle      Circle       @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  suggestedBy User         @relation(fields: [suggestedById], references: [id], onDelete: Cascade)
+  pollOptions PollOption[]
+
+  @@index([circleId, createdAt])
+}
+
+model Poll {
+  id          String     @id @default(cuid())
+  circleId    String
+  createdById String
+  question    String
+  status      PollStatus @default(OPEN)
+  closesAt    DateTime?
+  finalizedAt DateTime?
+  createdAt   DateTime   @default(now())
+
+  circle    Circle       @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  createdBy User         @relation("PollCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  options   PollOption[]
+  votes     PollVote[]
+
+  @@index([circleId, status])
+}
+
+model PollOption {
+  id               String  @id @default(cuid())
+  pollId           String
+  label            String
+  foodSuggestionId String?
+
+  poll           Poll            @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  foodSuggestion FoodSuggestion? @relation(fields: [foodSuggestionId], references: [id], onDelete: SetNull)
+  votes          PollVote[]
+}
+
+model PollVote {
+  id        String   @id @default(cuid())
+  pollId    String
+  optionId  String
+  userId    String
+  createdAt DateTime @default(now())
+
+  poll   Poll       @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  option PollOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
+  user   User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([pollId, userId])
+}
+
+model GroupOrderSummary {
+  id             String           @id @default(cuid())
+  circleId       String
+  createdById    String
+  status         GroupOrderStatus @default(DRAFT)
+  currency       String           @default("USD")
+  estimatedTotalCents Int?
+  note           String?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  circle    Circle           @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  createdBy User             @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  items     GroupOrderItem[]
+
+  @@index([circleId])
+}
+
+model GroupOrderItem {
+  id             String  @id @default(cuid())
+  summaryId      String
+  userId         String
+  label          String
+  quantity       Int     @default(1)
+  unitPriceCents Int?
+
+  summary GroupOrderSummary @relation(fields: [summaryId], references: [id], onDelete: Cascade)
+  user    User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Availability {
+  id        String               @id @default(cuid())
+  userId    String
+  status    AvailabilityStatus
+  audience  AvailabilityAudience @default(CIRCLE)
+  note      String?
+  startsAt  DateTime             @default(now())
+  expiresAt DateTime?
+  updatedAt DateTime             @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, audience])
+}
+
+// ---------------------------------------------------------------------------
+// Notifications and audit
+// ---------------------------------------------------------------------------
+
+model Notification {
+  id          String           @id @default(cuid())
+  recipientId String
+  type        NotificationType
+  title       String
+  body        String?
+  href        String?
+  readAt      DateTime?
+  dedupeKey   String?          @unique
+  createdAt   DateTime         @default(now())
+
+  recipient User @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@index([recipientId, readAt])
+  @@index([recipientId, createdAt])
+}
+
+model NotificationPreference {
+  id          String  @id @default(cuid())
+  userId      String
+  category    String
+  inAppEnabled Boolean @default(true)
+  pushEnabled Boolean @default(false)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, category])
+}
+
+model AuditLog {
+  id             String   @id @default(cuid())
+  actorUserId    String?
+  organizationId String?
+  action         String
+  targetType     String
+  targetId       String?
+  metadata       Json?
+  createdAt      DateTime @default(now())
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt])
+}

@@ -1,0 +1,285 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ------------------------------------------------------------------------- */
+/* Design tokens — light theme                                               */
+/* Source of truth: Breakout_design_system.md                                */
+/* ------------------------------------------------------------------------- */
+
+:root {
+  --primary: #a31800;
+  --on-primary: #ffffff;
+  --primary-container: #c63218;
+  --on-primary-container: #ffffff;
+
+  --secondary: #5f4500;
+  --on-secondary: #ffffff;
+  --secondary-container: #f7be1b;
+  --on-secondary-container: #443000;
+
+  --tertiary: #7c3a40;
+  --on-tertiary: #ffffff;
+  --tertiary-container: #a3545a;
+  --on-tertiary-container: #fffbff;
+
+  --error: #b3261e;
+  --on-error: #ffffff;
+  --error-container: #ffdad5;
+  --on-error-container: #8a0004;
+
+  --background: #fbf4ee;
+  --on-background: #1d1512;
+  --surface: #fbf4ee;
+  --surface-dim: #e0d3ca;
+  --surface-bright: #fffaf6;
+  --surface-container-lowest: #fffcf9;
+  --surface-container-low: #f5e9e1;
+  --surface-container: #efe1d7;
+  --surface-container-high: #e8d8cd;
+  --surface-container-highest: #e1cfc3;
+  --on-surface: #1d1512;
+  --surface-variant: #f5d8ce;
+  --on-surface-variant: #4a332d;
+  --outline: #7b5b53;
+  --outline-variant: #d8baae;
+  --inverse-surface: #261c17;
+  --inverse-on-surface: #f8eee7;
+  --inverse-primary: #ffb4a6;
+
+  --warning: #7a4100;
+  --on-warning: #ffffff;
+  --warning-container: #ffdcc3;
+  --on-warning-container: #2b1300;
+
+  --success: #005c34;
+  --on-success: #ffffff;
+  --success-container: #a6f4c4;
+  --on-success-container: #001b0d;
+
+  --brand-mark: #ed6431;
+  --shadow-color: 40 25 18;
+
+  color-scheme: light;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Design tokens — dark theme                                                */
+/* ------------------------------------------------------------------------- */
+
+.dark {
+  --primary: #ff8a6f;
+  --on-primary: #2a0802;
+  --primary-container: #d63a1c;
+  --on-primary-container: #ffffff;
+
+  --secondary: #ffd37a;
+  --on-secondary: #332300;
+  --secondary-container: #f7be1b;
+  --on-secondary-container: #332300;
+
+  --tertiary: #ffb3b5;
+  --on-tertiary: #4d141b;
+  --tertiary-container: #a3545a;
+  --on-tertiary-container: #fffbff;
+
+  --error: #ffb4ab;
+  --on-error: #690004;
+  --error-container: #930009;
+  --on-error-container: #ffdad5;
+
+  --background: #15100c;
+  --on-background: #f6eae3;
+  --surface: #15100c;
+  --surface-dim: #15100c;
+  --surface-bright: #3a2d26;
+  --surface-container-lowest: #1a1410;
+  --surface-container-low: #211915;
+  --surface-container: #271e19;
+  --surface-container-high: #2e241f;
+  --surface-container-highest: #372b25;
+  --on-surface: #f6eae3;
+  --surface-variant: #5a453d;
+  --on-surface-variant: #dcc1b7;
+  --outline: #b08f85;
+  --outline-variant: #5a453d;
+  --inverse-surface: #f6eae3;
+  --inverse-on-surface: #2a1e18;
+  --inverse-primary: #a31800;
+
+  --warning: #ffb77d;
+  --on-warning: #4d2600;
+  --warning-container: #6e3900;
+  --on-warning-container: #ffdcc3;
+
+  --success: #79da9f;
+  --on-success: #00391f;
+  --success-container: #00522f;
+  --on-success-container: #95f7b9;
+
+  --brand-mark: #ed6431;
+  --shadow-color: 0 0 0;
+
+  color-scheme: dark;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Tailwind theme mapping                                                    */
+/* ------------------------------------------------------------------------- */
+
+@theme inline {
+  --color-primary: var(--primary);
+  --color-on-primary: var(--on-primary);
+  --color-primary-container: var(--primary-container);
+  --color-on-primary-container: var(--on-primary-container);
+
+  --color-secondary: var(--secondary);
+  --color-on-secondary: var(--on-secondary);
+  --color-secondary-container: var(--secondary-container);
+  --color-on-secondary-container: var(--on-secondary-container);
+
+  --color-tertiary: var(--tertiary);
+  --color-on-tertiary: var(--on-tertiary);
+  --color-tertiary-container: var(--tertiary-container);
+  --color-on-tertiary-container: var(--on-tertiary-container);
+
+  --color-error: var(--error);
+  --color-on-error: var(--on-error);
+  --color-error-container: var(--error-container);
+  --color-on-error-container: var(--on-error-container);
+
+  --color-background: var(--background);
+  --color-on-background: var(--on-background);
+  --color-surface: var(--surface);
+  --color-surface-dim: var(--surface-dim);
+  --color-surface-bright: var(--surface-bright);
+  --color-surface-container-lowest: var(--surface-container-lowest);
+  --color-surface-container-low: var(--surface-container-low);
+  --color-surface-container: var(--surface-container);
+  --color-surface-container-high: var(--surface-container-high);
+  --color-surface-container-highest: var(--surface-container-highest);
+  --color-on-surface: var(--on-surface);
+  --color-surface-variant: var(--surface-variant);
+  --color-on-surface-variant: var(--on-surface-variant);
+  --color-outline: var(--outline);
+  --color-outline-variant: var(--outline-variant);
+  --color-inverse-surface: var(--inverse-surface);
+  --color-inverse-on-surface: var(--inverse-on-surface);
+  --color-inverse-primary: var(--inverse-primary);
+
+  --color-warning: var(--warning);
+  --color-on-warning: var(--on-warning);
+  --color-warning-container: var(--warning-container);
+  --color-on-warning-container: var(--on-warning-container);
+
+  --color-success: var(--success);
+  --color-on-success: var(--on-success);
+  --color-success-container: var(--success-container);
+  --color-on-success-container: var(--on-success-container);
+
+  --color-brand-mark: var(--brand-mark);
+
+  --font-display: var(--font-jost), "Jost", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-instrument), "Instrument Sans", ui-sans-serif, system-ui,
+    sans-serif;
+  --font-mono: var(--font-spline-mono), "Spline Sans Mono", ui-monospace,
+    "SFMono-Regular", monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-2xl: 20px;
+
+  --shadow-soft: 0 1px 2px rgb(var(--shadow-color) / 0.04),
+    0 12px 32px -12px rgb(var(--shadow-color) / 0.16);
+  --shadow-lift: 0 2px 4px rgb(var(--shadow-color) / 0.06),
+    0 20px 48px -16px rgb(var(--shadow-color) / 0.24);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Base                                                                      */
+/* ------------------------------------------------------------------------- */
+
+@layer base {
+  * {
+    border-color: var(--outline-variant);
+  }
+
+  html {
+    -webkit-tap-highlight-color: transparent;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    background-color: var(--background);
+    color: var(--on-background);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  ::selection {
+    background-color: var(--secondary-container);
+    color: var(--on-secondary-container);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
+}
+
+@layer utilities {
+  .font-tabular {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+  }
+
+  .text-balance {
+    text-wrap: balance;
+  }
+
+  .safe-bottom {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .safe-top {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
+  .scrollbar-none {
+    scrollbar-width: none;
+  }
+
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+
+  .label-overline {
+    font-size: 11px;
+    line-height: 14px;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

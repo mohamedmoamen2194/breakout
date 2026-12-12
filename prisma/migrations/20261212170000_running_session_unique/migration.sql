@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "BreakSession_one_running_per_user" ON "BreakSession"("userId") WHERE "status" = 'RUNNING';
