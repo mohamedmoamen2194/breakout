@@ -66,9 +66,7 @@ export function BottomNav({ unreadCount }: { unreadCount: number }) {
                 aria-current={active ? "page" : undefined}
                 className={cn(
                   "relative flex min-h-10 flex-col items-center justify-center gap-1 px-2 py-1 text-[9px] font-semibold transition-all duration-200 ease-out",
-                  active
-                    ? "bg-primary/10 text-primary rounded-xl"
-                    : "text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface hover:rounded-xl hover:-translate-y-0.5",
+                  active ? "text-primary" : "text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface hover:rounded-xl hover:-translate-y-0.5",
                 )}
               >
                 <span
