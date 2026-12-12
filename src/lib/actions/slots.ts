@@ -49,14 +49,6 @@ export async function saveSlotAction(
     dayStart.getTime() + (hours * 60 + minutes) * 60_000,
   );
 
-  const existingSlot = id
-    ? await db.breakSlot.findFirst({ where: { id, userId: user.id } })
-    : null;
-
-  if (id && !existingSlot) {
-    return { error: "That break slot could not be found." };
-  }
-
   const [config, snapshot] = await Promise.all([
     getEffectiveBreakConfig(user.id),
     getTodaySnapshot(user.id),
@@ -100,28 +92,40 @@ export async function saveSlotAction(
     }
   }
 
-  if (id) {
-    await db.breakSlot.update({
-      where: { id },
-      data: {
-        plannedStart,
-        plannedDurationMinutes: duration,
-        note: note || null,
-        breakPolicyId: config.policyId,
-      },
+  try {
+    await db.$transaction(async (tx) => {
+      if (id) {
+        const updated = await tx.breakSlot.updateMany({
+          where: { id, userId: user.id },
+          data: {
+            plannedStart,
+            plannedDurationMinutes: duration,
+            note: note || null,
+            breakPolicyId: config.policyId,
+          },
+        });
+        if (updated.count === 0) {
+          throw new Error("SLOT_NOT_FOUND");
+        }
+      } else {
+        await tx.breakSlot.create({
+          data: {
+            userId: user.id,
+            breakPolicyId: config.policyId,
+            day: dayStart,
+            plannedStart,
+            plannedDurationMinutes: duration,
+            note: note || null,
+            status: "PLANNED",
+          },
+        });
+      }
     });
-  } else {
-    await db.breakSlot.create({
-      data: {
-        userId: user.id,
-        breakPolicyId: config.policyId,
-        day: dayStart,
-        plannedStart,
-        plannedDurationMinutes: duration,
-        note: note || null,
-        status: "PLANNED",
-      },
-    });
+  } catch (error) {
+    if ((error as Error).message === "SLOT_NOT_FOUND") {
+      return { error: "That break slot could not be found." };
+    }
+    return { error: "Failed to save break slot. Please try again." };
   }
 
   revalidatePath("/breaks");
