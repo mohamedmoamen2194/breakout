@@ -32,13 +32,13 @@ export function PersonalSettingsForm({
           <Label htmlFor="dailyAllowanceMinutes">
             Daily allowance (minutes)
           </Label>
-          <Input
+            <Input
             id="dailyAllowanceMinutes"
             name="dailyAllowanceMinutes"
             type="number"
             min={15}
             max={480}
-            step={5}
+            step={1}
             defaultValue={dailyAllowanceMinutes}
             required
           />

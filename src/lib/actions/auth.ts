@@ -34,6 +34,7 @@ const registerSchema = z
     confirmPassword: z.string(),
     organizationId: z.string().default("none"),
     newOrganizationName: z.string().default(""),
+    timezone: z.string().default("UTC"),
   })
   .refine((data) => data.password === data.confirmPassword, {
     message: "Passwords do not match.",
@@ -109,6 +110,7 @@ export async function registerAction(
     confirmPassword: formData.get("confirmPassword"),
     organizationId: formData.get("organizationId"),
     newOrganizationName: formData.get("newOrganizationName"),
+    timezone: formData.get("timezone"),
   });
 
   if (!parsed.success) {
@@ -159,6 +161,7 @@ export async function registerAction(
       displayName: parsed.data.displayName,
       passwordHash,
       avatarColor: accent,
+      timezone: parsed.data.timezone,
       profile: { create: {} },
       personalSettings: { create: {} },
       memberships:

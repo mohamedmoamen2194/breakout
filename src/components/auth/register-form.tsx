@@ -76,6 +76,26 @@ export function RegisterForm() {
         </Field>
 
         <Field>
+          <Label htmlFor="timezone">Timezone</Label>
+          <p className="text-xs text-on-surface-variant">
+            Used to show break times and timestamps in your local time.
+          </p>
+          <Select name="timezone" defaultValue="UTC" required>
+            <SelectTrigger className="w-full" />
+            <SelectContent className="w-full">
+              <SelectItem value="Africa/Cairo">Egypt (Cairo)</SelectItem>
+              <SelectItem value="UTC">UTC</SelectItem>
+              <SelectItem value="Europe/London">London (GMT)</SelectItem>
+              <SelectItem value="Europe/Paris">Paris (CET)</SelectItem>
+              <SelectItem value="America/New_York">New York (ET)</SelectItem>
+              <SelectItem value="Asia/Dubai">Dubai (GST)</SelectItem>
+              <SelectItem value="Asia/Kolkata">Kolkata (IST)</SelectItem>
+              <SelectItem value="Australia/Sydney">Sydney (AEST)</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+
+        <Field>
           <Label htmlFor="organization">Organization</Label>
           <p className="text-xs text-on-surface-variant">
             Join an existing workspace or create a new one.
