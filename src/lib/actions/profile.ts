@@ -1,7 +1,6 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/current-user";
@@ -68,7 +67,6 @@ export async function clearAvailabilityAction(): Promise<void> {
   revalidatePath("/profile");
   revalidatePath("/home");
   revalidatePath("/circles");
-  redirect("/profile");
 }
 
 const profileSchema = z.object({

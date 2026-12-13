@@ -21,7 +21,11 @@ type OrderItemView = {
   };
 };
 
-const initialState: OrderActionState = { error: null, addedAt: null };
+const initialState: OrderActionState = {
+  error: null,
+  addedAt: null,
+  item: null,
+};
 
 export function OrderCard({
   circleId,
@@ -45,8 +49,17 @@ export function OrderCard({
   }, [initialItems]);
 
   useEffect(() => {
-    if (state.addedAt) formRef.current?.reset();
-  }, [state.addedAt]);
+    if (!state.item) return;
+    const item = state.item;
+    setItems((current) => {
+      const exists = current.some((entry) => entry.id === item.id);
+      if (exists) {
+        return current.map((entry) => (entry.id === item.id ? item : entry));
+      }
+      return [...current, item];
+    });
+    formRef.current?.reset();
+  }, [state.item]);
 
   function persist(itemId: string, method: "PATCH" | "DELETE", body: object) {
     void fetch("/api/order-items", {

@@ -1,7 +1,6 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/current-user";
@@ -11,7 +10,10 @@ import {
 } from "@/lib/break-service";
 import { startOfUtcDay } from "@/lib/utils";
 
-export type SlotActionState = { error: string | null };
+export type SlotActionState = {
+  error: string | null;
+  savedAt: number | null;
+};
 
 const slotSchema = z.object({
   id: z.string().optional(),
@@ -39,7 +41,10 @@ export async function saveSlotAction(
   });
 
   if (!parsed.success) {
-    return { error: parsed.error.issues[0]?.message ?? "Check the slot details." };
+    return {
+      error: parsed.error.issues[0]?.message ?? "Check the slot details.",
+      savedAt: null,
+    };
   }
 
   const { id, time, duration, note } = parsed.data;
@@ -71,6 +76,7 @@ export async function saveSlotAction(
         availableMinutes > 0
           ? `Only ${availableMinutes} minutes are left to plan today.`
           : "No unallocated break time is left for today.",
+      savedAt: null,
     };
   }
 
@@ -88,6 +94,7 @@ export async function saveSlotAction(
       return {
         error:
           "This slot overlaps another planned break. Choose a different time or adjust the other slot.",
+        savedAt: null,
       };
     }
   }
@@ -104,7 +111,7 @@ export async function saveSlotAction(
         },
       });
       if (updated.count === 0) {
-        return { error: "That break slot could not be found." };
+        return { error: "That break slot could not be found.", savedAt: null };
       }
     } else {
       await db.breakSlot.create({
@@ -120,12 +127,16 @@ export async function saveSlotAction(
       });
     }
   } catch {
-    return { error: "Failed to save break slot. Please try again." };
+    return {
+      error: "Failed to save break slot. Please try again.",
+      savedAt: null,
+    };
   }
 
   revalidatePath("/breaks");
   revalidatePath("/home");
-  redirect("/breaks");
+
+  return { error: null, savedAt: Date.now() };
 }
 
 export async function deleteSlotAction(formData: FormData): Promise<void> {
@@ -138,5 +149,4 @@ export async function deleteSlotAction(formData: FormData): Promise<void> {
 
   revalidatePath("/breaks");
   revalidatePath("/home");
-  redirect("/breaks");
 }

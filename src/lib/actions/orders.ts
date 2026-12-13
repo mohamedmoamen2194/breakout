@@ -1,14 +1,31 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/current-user";
 
+export type OrderItemDto = {
+  id: string;
+  label: string;
+  quantity: number;
+  addedBy: {
+    displayName: string;
+    avatarColor: string | null;
+    avatarUrl: string | null;
+  };
+};
+
 export type OrderActionState = {
   error: string | null;
   addedAt: number | null;
+  item: OrderItemDto | null;
 };
+
+const itemUserSelect = {
+  displayName: true,
+  avatarColor: true,
+  avatarUrl: true,
+} as const;
 
 async function requireMembership(userId: string, circleId: string) {
   const membership = await db.circleMembership.findUnique({
@@ -40,6 +57,7 @@ export async function addOrderItemAction(
     return {
       error: parsed.error.issues[0]?.message ?? "Check the item.",
       addedAt: null,
+      item: null,
     };
   }
 
@@ -52,7 +70,11 @@ export async function addOrderItemAction(
   ]);
 
   if (!membership) {
-    return { error: "You are not a member of this circle.", addedAt: null };
+    return {
+      error: "You are not a member of this circle.",
+      addedAt: null,
+      item: null,
+    };
   }
 
   const summary =
@@ -72,22 +94,30 @@ export async function addOrderItemAction(
     },
   });
 
-  if (existing) {
-    await db.groupOrderItem.update({
-      where: { id: existing.id },
-      data: { quantity: { increment: 1 } },
-    });
-  } else {
-    await db.groupOrderItem.create({
-      data: {
-        summaryId: summary.id,
-        userId: user.id,
-        label: parsed.data.label,
-        quantity: 1,
-      },
-    });
-  }
+  const saved = existing
+    ? await db.groupOrderItem.update({
+        where: { id: existing.id },
+        data: { quantity: { increment: 1 } },
+        include: { user: { select: itemUserSelect } },
+      })
+    : await db.groupOrderItem.create({
+        data: {
+          summaryId: summary.id,
+          userId: user.id,
+          label: parsed.data.label,
+          quantity: 1,
+        },
+        include: { user: { select: itemUserSelect } },
+      });
 
-  revalidatePath(`/circles/${parsed.data.circleId}`);
-  return { error: null, addedAt: Date.now() };
+  return {
+    error: null,
+    addedAt: Date.now(),
+    item: {
+      id: saved.id,
+      label: saved.label,
+      quantity: saved.quantity,
+      addedBy: saved.user,
+    },
+  };
 }

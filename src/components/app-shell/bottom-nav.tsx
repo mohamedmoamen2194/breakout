@@ -84,12 +84,12 @@ export function BottomNav({ unreadCount }: { unreadCount: number }) {
     <nav
       key={pageKey}
       aria-label="Primary"
-      className="fixed bottom-4 inset-x-4 z-50 w-auto max-w-[1200px] rounded-xl border border-outline-variant bg-background/90 backdrop-blur-md shadow-lg p-1 lg:hidden transition-all duration-300 animate-in fade-in slide-in-from-bottom-2 duration-300"
+      className="fixed bottom-3 inset-x-4 z-50 w-auto max-w-[1200px] rounded-xl border border-outline-variant bg-background/90 p-0.5 shadow-lg backdrop-blur-md transition-all duration-300 animate-in fade-in slide-in-from-bottom-2 duration-300 lg:hidden"
       data-page={pageKey}
     >
       <ul
         ref={containerRef}
-        className="safe-bottom flex w-full items-stretch justify-between mx-auto px-3 relative"
+        className="safe-bottom relative mx-auto flex w-full items-stretch justify-between px-1"
       >
         {ITEMS.map((item, index) => {
           const active = activeIndex === index;
@@ -106,19 +106,19 @@ export function BottomNav({ unreadCount }: { unreadCount: number }) {
                 href={item.href}
                 aria-current={active ? "page" : undefined}
                 className={cn(
-                  "relative flex min-h-10 flex-col items-center justify-center gap-1 px-2 py-1 text-[9px] font-semibold transition-all duration-200 ease-out",
+                  "relative flex min-h-8 flex-col items-center justify-center gap-0.5 px-1.5 py-0.5 text-[9px] font-semibold leading-3 transition-all duration-200 ease-out",
                   active ? "text-primary" : "text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface hover:rounded-xl hover:-translate-y-0.5",
                 )}
               >
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "absolute inset-x-2 top-0 h-[3px] rounded-t-xl",
+                    "absolute inset-x-3 top-0 h-[2px] rounded-t-xl",
                     active ? "bg-primary" : "bg-transparent",
                     "transition-colors duration-200",
                   )}
                 />
-                <Icon className="size-[17px]" aria-hidden="true" />
+                <Icon className="size-4" aria-hidden="true" />
                 <span>{item.label}</span>
                 {item.badge && unreadCount > 0 ? (
                   <span className="absolute right-1 top-1 flex min-w-[16px] items-center justify-center rounded-[2px] bg-primary px-1 font-mono text-[9px] font-bold leading-4 text-on-primary">

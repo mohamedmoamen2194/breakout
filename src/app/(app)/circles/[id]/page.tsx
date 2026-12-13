@@ -3,10 +3,6 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
   ArrowLeft,
-  BarChart3,
-  CalendarClock,
-  Check,
-  MessageSquare,
   Mail,
   Utensils,
   Users,
@@ -14,10 +10,8 @@ import {
 import { requireUser } from "@/lib/auth/current-user";
 import { db } from "@/lib/db";
 import {
-  applySharedPlanAction,
   inviteCircleMembersAction,
   manageJoinRequestAction,
-  votePollAction,
 } from "@/lib/actions/circles";
 import { PageHeader } from "@/components/ui/page-header";
 import { Card } from "@/components/ui/card";
@@ -25,17 +19,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Avatar, AvatarGroup } from "@/components/ui/avatar";
 import { SectionHeading } from "@/components/ui/section-heading";
-import { DoubleTabCard } from "@/components/ui/double-tab-card";
-import { MessageComposer } from "@/components/circles/message-composer";
-import { ChatTools } from "@/components/circles/chat-tools";
+import { CircleChat } from "@/components/circles/circle-chat";
 import { OrderCard } from "@/components/circles/order-card";
-import {
-  cn,
-  formatClock,
-  formatMinutes,
-  formatMoney,
-  formatRelativeTime,
-} from "@/lib/utils";
+import type { ChatEntry } from "@/lib/chat-types";
+import { formatMoney } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Circle" };
 
@@ -52,24 +39,6 @@ const availabilityTone = {
   BUSY: "neutral",
   AWAY: "outline",
 } as const;
-
-type SharedPlan = {
-  kind: string;
-  slots: { time: string; duration: number; note: string | null }[];
-  totalMinutes?: number;
-};
-
-function parseSharedPlan(body: string): SharedPlan | null {
-  try {
-    const data = JSON.parse(body) as Partial<SharedPlan>;
-    if (data?.kind === "break-plan" && Array.isArray(data.slots)) {
-      return data as SharedPlan;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
 
 export default async function CircleDetailPage({
   params,
@@ -287,6 +256,51 @@ export default async function CircleDetailPage({
     })),
   ].sort((a, b) => a.createdAt - b.createdAt);
 
+  const initialEntries: ChatEntry[] = timeline.map((entry) =>
+    entry.kind === "poll"
+      ? {
+          kind: "poll",
+          id: entry.id,
+          createdAt: entry.poll.createdAt.toISOString(),
+          poll: {
+            id: entry.poll.id,
+            question: entry.poll.question,
+            status: entry.poll.status,
+            createdAt: entry.poll.createdAt.toISOString(),
+            createdBy: entry.poll.createdBy,
+            options: entry.poll.options.map((option) => ({
+              id: option.id,
+              label: option.label,
+              votes: option.votes.map((vote) => ({
+                userId: vote.userId,
+                user: {
+                  id: vote.user.id,
+                  displayName: vote.user.displayName,
+                  avatarColor: vote.user.avatarColor,
+                  avatarUrl: null,
+                },
+              })),
+            })),
+          },
+        }
+      : {
+          kind: "message",
+          id: entry.id,
+          createdAt: entry.message.createdAt.toISOString(),
+          message: {
+            id: entry.message.id,
+            senderId: entry.message.senderId,
+            type: entry.message.type,
+            body: entry.message.body,
+            createdAt: entry.message.createdAt.toISOString(),
+            sender: entry.message.sender,
+            reactions: entry.message.reactions.map((reaction) => ({
+              reaction: reaction.reaction,
+            })),
+          },
+        },
+  );
+
   const availabilityByUser = new Map<string, (typeof availability)[number]>();
   for (const item of availability) {
     if (!availabilityByUser.has(item.userId)) {
@@ -439,315 +453,18 @@ export default async function CircleDetailPage({
 
       <div className="flex flex-col gap-5 lg:grid lg:grid-cols-[1.5fr_1fr] lg:items-start">
         <div className="contents lg:block lg:space-y-5">
-        <Card
-          padding="none"
-          className="order-1 flex h-[min(64dvh,560px)] flex-col overflow-hidden sm:h-[600px] lg:h-[680px]"
-        >
-          <div className="flex items-center justify-between gap-3 border-b border-outline-variant px-4 py-3">
-            <div className="flex items-center gap-2">
-              <MessageSquare className="size-4 text-primary" aria-hidden="true" />
-              <h2 className="font-display text-base font-semibold text-on-surface">
-                Chat
-              </h2>
-            </div>
-            <span className="text-xs text-on-surface-variant">
-              Last 50 messages
-            </span>
-          </div>
-
-          <div className="flex-1 space-y-4 overflow-y-auto bg-surface-container-lowest px-4 py-4">
-            {timeline.length === 0 ? (
-              <p className="py-10 text-center text-sm text-on-surface-variant">
-                No messages yet. Say hello to the circle.
-              </p>
-            ) : (
-              timeline.map((entry) => {
-                if (entry.kind === "poll") {
-                  const poll = entry.poll;
-                  const totalVotes = poll.options.reduce(
-                    (total, option) => total + option.votes.length,
-                    0,
-                  );
-                  const myVote = poll.options.find((option) =>
-                    option.votes.some((vote) => vote.userId === user.id),
-                  );
-                  const isOpen = poll.status === "OPEN";
-
-                  return (
-                    <DoubleTabCard
-                      key={`poll-${poll.id}`}
-                      id={`poll-${poll.id}`}
-                      className="scroll-mt-24"
-                      primaryTab={
-                        <>
-                          <BarChart3 className="size-3" aria-hidden="true" />
-                          Poll
-                        </>
-                      }
-                      secondaryTab={`${totalVotes} ${totalVotes === 1 ? "vote" : "votes"}`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="text-sm font-semibold text-on-surface">
-                            {poll.question}
-                          </p>
-                          <p className="text-[11px] text-on-surface-variant">
-                            By {poll.createdBy.displayName}
-                          </p>
-                        </div>
-                        <Badge variant={isOpen ? "secondary" : "neutral"} size="sm">
-                          {isOpen ? "Open" : poll.status.toLowerCase()}
-                        </Badge>
-                      </div>
-
-                      <ul className="mt-2 space-y-1.5">
-                        {poll.options.map((option) => {
-                          const count = option.votes.length;
-                          const percentage =
-                            totalVotes > 0 ? (count / totalVotes) * 100 : 0;
-                          const selected = myVote?.id === option.id;
-                          return (
-                            <li key={option.id}>
-                              <form action={votePollAction}>
-                                <input
-                                  type="hidden"
-                                  name="circleId"
-                                  value={circle.id}
-                                />
-                                <input
-                                  type="hidden"
-                                  name="pollId"
-                                  value={poll.id}
-                                />
-                                <input
-                                  type="hidden"
-                                  name="optionId"
-                                  value={option.id}
-                                />
-                                <button
-                                  type="submit"
-                                  disabled={!isOpen}
-                                  className={cn(
-                                    "relative w-full overflow-hidden rounded-lg border px-2.5 py-2 text-left transition-colors",
-                                    selected
-                                      ? "border-primary bg-primary-container/10"
-                                      : "border-outline-variant hover:bg-surface-container-high",
-                                    !isOpen && "cursor-default",
-                                  )}
-                                >
-                                  <span
-                                    aria-hidden="true"
-                                    className="absolute inset-y-0 left-0 bg-primary/10"
-                                    style={{ width: `${percentage}%` }}
-                                  />
-                                  <span className="relative flex items-center justify-between gap-2">
-                                    <span className="flex min-w-0 items-center gap-1.5">
-                                      {selected ? (
-                                        <Check
-                                          className="size-3.5 shrink-0 text-primary"
-                                          aria-hidden="true"
-                                        />
-                                      ) : (
-                                        <span className="size-3.5 shrink-0 rounded-[2px] border border-outline" />
-                                      )}
-                                      <span className="truncate text-xs font-medium text-on-surface">
-                                        {option.label}
-                                      </span>
-                                    </span>
-                                    <span className="shrink-0 text-[11px] font-semibold text-on-surface-variant">
-                                      {count} · {Math.round(percentage)}%
-                                    </span>
-                                  </span>
-                                </button>
-                              </form>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                      <p className="mt-2 text-[10px] text-on-surface-variant">
-                        {isOpen ? "Tap an option to vote." : "Voting is closed."}
-                      </p>
-                    </DoubleTabCard>
-                  );
-                }
-
-                const message = entry.message;
-                const mine = message.senderId === user.id;
-                const sharedPlan =
-                  message.type === "GROUP_BREAK"
-                    ? parseSharedPlan(message.body)
-                    : null;
-
-                if (sharedPlan) {
-                  const totalMinutes =
-                    sharedPlan.totalMinutes ??
-                    sharedPlan.slots.reduce(
-                      (sum, slot) => sum + (slot.duration ?? 0),
-                      0,
-                    );
-
-                  return (
-                    <DoubleTabCard
-                      key={message.id}
-                      primaryTab={
-                        <>
-                          <CalendarClock className="size-3" aria-hidden="true" />
-                          Break plan
-                        </>
-                      }
-                      secondaryTab={formatMinutes(totalMinutes)}
-                      bodyClassName="bg-primary-container/5"
-                    >
-                      <div className="flex items-center gap-2">
-                        <Avatar
-                          name={message.sender.displayName}
-                          color={message.sender.avatarColor}
-                          src={message.sender.avatarUrl}
-                          size="xs"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-xs font-semibold text-on-surface">
-                            {mine ? "You" : message.sender.displayName} shared a
-                            break plan
-                          </p>
-                          <p className="text-[10px] text-on-surface-variant">
-                            {formatClock(message.createdAt, timeZone)} ·{" "}
-                            {sharedPlan.slots.length}{" "}
-                            {sharedPlan.slots.length === 1 ? "slot" : "slots"}
-                          </p>
-                        </div>
-                      </div>
-
-                      <ul className="mt-2 space-y-1">
-                        {sharedPlan.slots.map((slot, index) => (
-                          <li
-                            key={`${slot.time}-${index}`}
-                            className="flex items-center justify-between gap-2 rounded-lg bg-surface-container px-2.5 py-1.5 text-xs"
-                          >
-                            <span className="font-mono font-semibold text-on-surface">
-                              {slot.time} · {formatMinutes(slot.duration)}
-                            </span>
-                            {slot.note ? (
-                              <span className="truncate text-on-surface-variant">
-                                {slot.note}
-                              </span>
-                            ) : null}
-                          </li>
-                        ))}
-                      </ul>
-
-                      {!mine ? (
-                        <form action={applySharedPlanAction} className="mt-2.5">
-                          <input
-                            type="hidden"
-                            name="circleId"
-                            value={circle.id}
-                          />
-                          <input
-                            type="hidden"
-                            name="messageId"
-                            value={message.id}
-                          />
-                          <Button
-                            type="submit"
-                            size="sm"
-                            variant="primary-container"
-                            className="w-full"
-                          >
-                            <Check aria-hidden="true" />
-                            Apply this plan
-                          </Button>
-                        </form>
-                      ) : (
-                        <p className="mt-2 text-[11px] text-on-surface-variant">
-                          Shared with the circle. Others can apply it with one
-                          tap.
-                        </p>
-                      )}
-                    </DoubleTabCard>
-                  );
-                }
-
-                const reactionCounts = message.reactions.reduce<
-                  Record<string, number>
-                >((counts, reaction) => {
-                  counts[reaction.reaction] = (counts[reaction.reaction] ?? 0) + 1;
-                  return counts;
-                }, {});
-
-                return (
-                  <article
-                    key={message.id}
-                    className={cn("flex gap-2", mine && "flex-row-reverse")}
-                  >
-                    <Avatar
-                      name={mine ? user.displayName : message.sender.displayName}
-                      color={mine ? user.avatarColor : message.sender.avatarColor}
-                      src={mine ? user.avatarUrl : message.sender.avatarUrl}
-                      size="xs"
-                      className="mt-auto"
-                    />
-                    <div
-                      className={cn(
-                        "max-w-[80%] space-y-1",
-                        mine && "items-end text-right",
-                      )}
-                    >
-                      <div
-                        className={cn(
-                          "rounded-lg px-3.5 py-2.5 text-sm leading-6",
-                          mine
-                            ? "rounded-br-md bg-primary text-on-primary"
-                            : "rounded-bl-md bg-surface-container text-on-surface",
-                        )}
-                      >
-                        {!mine ? (
-                          <p className="mb-0.5 text-[11px] font-semibold text-on-surface-variant">
-                            {message.sender.displayName}
-                          </p>
-                        ) : null}
-                        {message.type !== "TEXT" ? (
-                          <Badge variant="outline" size="sm" className="mb-1">
-                            {message.type.replace("_", " ").toLowerCase()}
-                          </Badge>
-                        ) : null}
-                        <p className="whitespace-pre-wrap break-words">
-                          {message.body}
-                        </p>
-                        {Object.keys(reactionCounts).length > 0 ? (
-                          <div
-                            className={cn(
-                              "mt-1.5 flex gap-1",
-                              mine && "justify-end",
-                            )}
-                          >
-                            {Object.entries(reactionCounts).map(
-                              ([reaction, count]) => (
-                                <span
-                                  key={reaction}
-                                  className="rounded-[3px] bg-black/10 px-1.5 py-0.5 text-[11px] font-semibold"
-                                >
-                                  {reaction} {count}
-                                </span>
-                              ),
-                            )}
-                          </div>
-                        ) : null}
-                      </div>
-                      <p className="text-[10px] text-on-surface-variant">
-                        {formatClock(message.createdAt, timeZone)} ·{" "}
-                        {formatRelativeTime(message.createdAt)}
-                      </p>
-                    </div>
-                  </article>
-                );
-              })
-            )}
-          </div>
-
-          <ChatTools circleId={circle.id} />
-          <MessageComposer circleId={circle.id} />
-        </Card>
+        <CircleChat
+          circleId={circle.id}
+          me={{
+            id: user.id,
+            displayName: user.displayName,
+            avatarColor: user.avatarColor,
+            avatarUrl: user.avatarUrl,
+          }}
+          timeZone={timeZone}
+          initialEntries={initialEntries}
+          className="order-1"
+        />
 
         <OrderCard
           circleId={circle.id}

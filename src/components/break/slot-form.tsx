@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useEffect, useRef } from "react";
 import { AlertCircle, Plus, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Label } from "@/components/ui/input";
@@ -10,7 +10,7 @@ import {
   type SlotActionState,
 } from "@/lib/actions/slots";
 
-const initialState: SlotActionState = { error: null };
+const initialState: SlotActionState = { error: null, savedAt: null };
 
 export function SlotForm({
   slot,
@@ -32,9 +32,14 @@ export function SlotForm({
     saveSlotAction,
     initialState,
   );
+  const formRef = useRef<HTMLFormElement>(null);
+
+  useEffect(() => {
+    if (state.savedAt) formRef.current?.reset();
+  }, [state.savedAt]);
 
   return (
-    <form action={formAction} className="space-y-3">
+    <form ref={formRef} action={formAction} className="space-y-3">
       {slot ? <input type="hidden" name="id" value={slot.id} /> : null}
 
       <div className={compact ? "grid items-start gap-3 sm:grid-cols-2" : "grid items-start gap-3 sm:grid-cols-[1fr_1fr] lg:grid-cols-[1fr_1fr_1.4fr_auto]"}>

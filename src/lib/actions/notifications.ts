@@ -35,5 +35,4 @@ export async function markAllNotificationsReadAction(): Promise<void> {
 
   revalidatePath("/activity");
   revalidatePath("/home");
-  redirect("/activity");
 }

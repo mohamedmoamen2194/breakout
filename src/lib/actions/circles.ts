@@ -8,11 +8,115 @@ import { requireUser } from "@/lib/auth/current-user";
 import { destroySession } from "@/lib/auth/session";
 import { getEffectiveBreakConfig, getTodaySnapshot } from "@/lib/break-service";
 import { startOfUtcDay } from "@/lib/utils";
+import type { ChatMessage, ChatPoll, ChatUser } from "@/lib/chat-types";
 
 export type MessageActionState = {
   error: string | null;
   sentAt: number | null;
+  message: ChatMessage | null;
 };
+
+const chatUserSelect = {
+  id: true,
+  displayName: true,
+  avatarColor: true,
+  avatarUrl: true,
+} as const;
+
+function toChatUser(user: {
+  id: string;
+  displayName: string;
+  avatarColor: string | null;
+  avatarUrl?: string | null;
+}): ChatUser {
+  return {
+    id: user.id,
+    displayName: user.displayName,
+    avatarColor: user.avatarColor,
+    avatarUrl: user.avatarUrl ?? null,
+  };
+}
+
+function toChatMessage(message: {
+  id: string;
+  senderId: string;
+  type: string;
+  body: string;
+  createdAt: Date;
+  sender: {
+    id: string;
+    displayName: string;
+    avatarColor: string | null;
+    avatarUrl?: string | null;
+  };
+  reactions: { reaction: string }[];
+}): ChatMessage {
+  return {
+    id: message.id,
+    senderId: message.senderId,
+    type: message.type,
+    body: message.body,
+    createdAt: message.createdAt.toISOString(),
+    sender: toChatUser(message.sender),
+    reactions: message.reactions.map((reaction) => ({
+      reaction: reaction.reaction,
+    })),
+  };
+}
+
+function toChatPoll(poll: {
+  id: string;
+  question: string;
+  status: string;
+  createdAt: Date;
+  createdBy: { displayName: string };
+  options: {
+    id: string;
+    label: string;
+    votes: {
+      userId: string;
+      user: {
+        id: string;
+        displayName: string;
+        avatarColor: string | null;
+        avatarUrl?: string | null;
+      };
+    }[];
+  }[];
+}): ChatPoll {
+  return {
+    id: poll.id,
+    question: poll.question,
+    status: poll.status,
+    createdAt: poll.createdAt.toISOString(),
+    createdBy: { displayName: poll.createdBy.displayName },
+    options: poll.options.map((option) => ({
+      id: option.id,
+      label: option.label,
+      votes: option.votes.map((vote) => ({
+        userId: vote.userId,
+        user: toChatUser(vote.user),
+      })),
+    })),
+  };
+}
+
+async function loadChatPoll(pollId: string): Promise<ChatPoll | null> {
+  const poll = await db.poll.findUnique({
+    where: { id: pollId },
+    include: {
+      createdBy: { select: { displayName: true } },
+      options: {
+        include: {
+          votes: {
+            include: { user: { select: chatUserSelect } },
+          },
+        },
+      },
+    },
+  });
+  return poll ? toChatPoll(poll) : null;
+}
 
 async function requireMembership(userId: string, circleId: string) {
   const membership = await db.circleMembership.findUnique({
@@ -44,6 +148,7 @@ export async function sendMessageAction(
     return {
       error: parsed.error.issues[0]?.message ?? "Check your message.",
       sentAt: null,
+      message: null,
     };
   }
 
@@ -52,26 +157,40 @@ export async function sendMessageAction(
     parsed.data.circleId,
   );
   if (!membership) {
-    return { error: "You are not a member of this circle.", sentAt: null };
+    return {
+      error: "You are not a member of this circle.",
+      sentAt: null,
+      message: null,
+    };
   }
 
-  await db.message.create({
+  const message = await db.message.create({
     data: {
       circleId: parsed.data.circleId,
       senderId: user.id,
       type: "TEXT",
       body: parsed.data.body,
     },
+    include: {
+      sender: { select: chatUserSelect },
+      reactions: true,
+    },
   });
 
-  revalidatePath(`/circles/${parsed.data.circleId}`);
   revalidatePath("/circles");
   revalidatePath("/home");
 
-  return { error: null, sentAt: Date.now() };
+  return { error: null, sentAt: Date.now(), message: toChatMessage(message) };
 }
 
-export async function votePollAction(formData: FormData): Promise<void> {
+export type VotePollResult = {
+  error: string | null;
+  poll: ChatPoll | null;
+};
+
+export async function votePollAction(
+  formData: FormData,
+): Promise<VotePollResult> {
   const user = await requireUser();
   const circleId = formData.get("circleId");
   const pollId = formData.get("pollId");
@@ -82,21 +201,27 @@ export async function votePollAction(formData: FormData): Promise<void> {
     typeof pollId !== "string" ||
     typeof optionId !== "string"
   ) {
-    return;
+    return { error: "Invalid vote.", poll: null };
   }
 
   const membership = await requireMembership(user.id, circleId);
-  if (!membership) return;
+  if (!membership) {
+    return { error: "You are not a member of this circle.", poll: null };
+  }
 
   const poll = await db.poll.findFirst({
     where: { id: pollId, circleId, status: "OPEN" },
     include: { options: true },
   });
 
-  if (!poll) return;
+  if (!poll) {
+    return { error: "This poll is closed.", poll: null };
+  }
 
   const option = poll.options.find((candidate) => candidate.id === optionId);
-  if (!option) return;
+  if (!option) {
+    return { error: "That option no longer exists.", poll: null };
+  }
 
   await db.pollVote.upsert({
     where: { pollId_userId: { pollId, userId: user.id } },
@@ -104,13 +229,13 @@ export async function votePollAction(formData: FormData): Promise<void> {
     create: { pollId, optionId, userId: user.id },
   });
 
-  revalidatePath(`/circles/${circleId}`);
-  redirect(`/circles/${circleId}#poll-${pollId}`);
+  return { error: null, poll: await loadChatPoll(pollId) };
 }
 
 export type PollActionState = {
   error: string | null;
   createdPollId: string | null;
+  poll: ChatPoll | null;
 };
 
 const pollSchema = z.object({
@@ -146,6 +271,7 @@ export async function createPollAction(
     return {
       error: parsed.error.issues[0]?.message ?? "Check the poll details.",
       createdPollId: null,
+      poll: null,
     };
   }
 
@@ -157,6 +283,7 @@ export async function createPollAction(
     return {
       error: "You are not a member of this circle.",
       createdPollId: null,
+      poll: null,
     };
   }
 
@@ -169,7 +296,11 @@ export async function createPollAction(
   });
 
   if (options.length < 2) {
-    return { error: "Add at least two distinct options.", createdPollId: null };
+    return {
+      error: "Add at least two distinct options.",
+      createdPollId: null,
+      poll: null,
+    };
   }
 
   const poll = await db.poll.create({
@@ -181,15 +312,19 @@ export async function createPollAction(
     },
   });
 
-  revalidatePath(`/circles/${parsed.data.circleId}`);
   revalidatePath("/home");
 
-  return { error: null, createdPollId: poll.id };
+  return {
+    error: null,
+    createdPollId: poll.id,
+    poll: await loadChatPoll(poll.id),
+  };
 }
 
 export type SharePlanActionState = {
   error: string | null;
   sharedAt: number | null;
+  message: ChatMessage | null;
 };
 
 export async function shareDayPlanAction(
@@ -200,12 +335,16 @@ export async function shareDayPlanAction(
   const circleId = formData.get("circleId");
 
   if (typeof circleId !== "string" || !circleId) {
-    return { error: "Missing circle.", sharedAt: null };
+    return { error: "Missing circle.", sharedAt: null, message: null };
   }
 
   const membership = await requireMembership(user.id, circleId);
   if (!membership) {
-    return { error: "You are not a member of this circle.", sharedAt: null };
+    return {
+      error: "You are not a member of this circle.",
+      sharedAt: null,
+      message: null,
+    };
   }
 
   const snapshot = await getTodaySnapshot(user.id);
@@ -213,6 +352,7 @@ export async function shareDayPlanAction(
     return {
       error: "Add a break slot before sharing your plan.",
       sharedAt: null,
+      message: null,
     };
   }
 
@@ -234,19 +374,27 @@ export async function shareDayPlanAction(
     totalMinutes: snapshot.plannedMinutes,
   });
 
-  await db.message.create({
+  const message = await db.message.create({
     data: {
       circleId,
       senderId: user.id,
       type: "GROUP_BREAK",
       body,
     },
+    include: {
+      sender: { select: chatUserSelect },
+      reactions: true,
+    },
   });
 
-  revalidatePath(`/circles/${circleId}`);
+  revalidatePath("/circles");
   revalidatePath("/home");
 
-  return { error: null, sharedAt: Date.now() };
+  return {
+    error: null,
+    sharedAt: Date.now(),
+    message: toChatMessage(message),
+  };
 }
 
 export async function applySharedPlanAction(formData: FormData): Promise<void> {
