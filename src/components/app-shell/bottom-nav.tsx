@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bell,
   House,
@@ -33,6 +33,10 @@ export function BottomNav({ unreadCount }: { unreadCount: number }) {
     `${pathname}?${searchParams.toString()}`,
   );
   const [activeIndex, setActiveIndex] = useState(0);
+  const [pillX, setPillX] = useState(0);
+  const [pillW, setPillW] = useState(0);
+  const containerRef = useRef<HTMLUListElement>(null);
+  const itemRefs = useRef<Array<HTMLLIElement | null>>([]);
 
   useEffect(() => {
     setPageKey(`${pathname}?${searchParams.toString()}`);
@@ -48,6 +52,34 @@ export function BottomNav({ unreadCount }: { unreadCount: number }) {
     }
   }, [pathname]);
 
+  // Measure active item position and slide pill to it
+  useEffect(() => {
+    const el = itemRefs.current[activeIndex];
+    const container = containerRef.current;
+    if (!el || !container) return;
+    const rect = el.getBoundingClientRect();
+    const containerRect = container.getBoundingClientRect();
+    setPillX(rect.left - containerRect.left);
+    setPillW(rect.width);
+  }, [activeIndex]);
+
+  const updatePill = useCallback(() => {
+    const el = itemRefs.current[activeIndex];
+    const container = containerRef.current;
+    if (!el || !container) return;
+    const rect = el.getBoundingClientRect();
+    const containerRect = container.getBoundingClientRect();
+    setPillX(rect.left - containerRect.left);
+    setPillW(rect.width);
+  }, [activeIndex]);
+
+  useEffect(() => {
+    updatePill();
+    const ro = new ResizeObserver(updatePill);
+    ro.observe(containerRef.current!);
+    return () => ro.disconnect();
+  }, [activeIndex, updatePill]);
+
   return (
     <nav
       key={pageKey}
@@ -55,12 +87,21 @@ export function BottomNav({ unreadCount }: { unreadCount: number }) {
       className="fixed bottom-4 inset-x-4 z-50 w-auto max-w-[1200px] rounded-xl border border-outline-variant bg-background/90 backdrop-blur-md shadow-lg p-1 lg:hidden transition-all duration-300 animate-in fade-in slide-in-from-bottom-2 duration-300"
       data-page={pageKey}
     >
-      <ul className="safe-bottom flex w-full items-stretch justify-between mx-auto px-3 relative">
+      <ul
+        ref={containerRef}
+        className="safe-bottom flex w-full items-stretch justify-between mx-auto px-3 relative"
+      >
         {ITEMS.map((item, index) => {
           const active = activeIndex === index;
           const Icon = item.icon;
           return (
-            <li key={item.href} className="min-w-0 flex-1 relative">
+            <li
+              key={item.href}
+              ref={(el) => {
+                itemRefs.current[index] = el;
+              }}
+              className="min-w-0 flex-1 relative"
+            >
               <Link
                 href={item.href}
                 aria-current={active ? "page" : undefined}
@@ -93,8 +134,8 @@ export function BottomNav({ unreadCount }: { unreadCount: number }) {
         <div
           className="absolute top-0 bottom-0 h-[calc(100%-2px)] z-[-1] rounded-xl bg-primary/10 pointer-events-none transition-all duration-300 ease-out"
           style={{
-            left: `calc(${activeIndex} * ${100 / ITEMS.length}%)`,
-            width: `${100 / ITEMS.length}%`,
+            left: `${pillX}px`,
+            width: `${pillW}px`,
           }}
         />
       </ul>
