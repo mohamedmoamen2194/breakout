@@ -55,9 +55,16 @@ export default async function HomePage({
   const params = await searchParams;
   const now = new Date();
   const timeZone = user.timezone;
+  const orgIds = user.memberships.map((membership) => membership.organizationId);
 
-  const [config, snapshot, circles, notifications, recentSessions] =
-    await Promise.all([
+  const [
+    config,
+    snapshot,
+    circles,
+    notifications,
+    recentSessions,
+    availability,
+  ] = await Promise.all([
       getEffectiveBreakConfig(user.id),
       getTodaySnapshot(user.id),
       db.circle.findMany({
@@ -97,58 +104,57 @@ export default async function HomePage({
         orderBy: { startedAt: "desc" },
         take: 3,
       }),
-    ]);
-
-  const memberIds = Array.from(
-    new Set(circles.flatMap((circle) => circle.memberships.map((m) => m.userId))),
-  ).filter((id) => id !== user.id && circles.length > 0);
-
-  const orgIds = user.memberships.map((membership) => membership.organizationId);
-
-  const availability =
-    memberIds.length > 0
-      ? await db.availability.findMany({
-          where: {
-            userId: { in: memberIds },
-            AND: [
-              {
-                OR: [
-                  { expiresAt: null },
-                  { expiresAt: { gt: now } },
-                ],
-              },
-              {
-                OR: [
-                  { audience: "CIRCLE" },
-                  ...(orgIds.length > 0
-                    ? [
-                        {
-                          audience: "ORGANIZATION" as const,
-                          user: {
-                            memberships: {
-                              some: { organizationId: { in: orgIds } },
-                            },
-                          },
-                        },
-                      ]
-                    : []),
-                ],
-              },
-            ],
-          },
-          orderBy: { updatedAt: "desc" },
-          include: {
-            user: {
-              select: {
-                id: true,
-                displayName: true,
-                avatarColor: true,
-                avatarUrl: true,
+      db.availability.findMany({
+        where: {
+          userId: { not: user.id },
+          user: {
+            circleMemberships: {
+              some: {
+                status: "ACTIVE",
+                circle: {
+                  memberships: {
+                    some: { userId: user.id, status: "ACTIVE" },
+                  },
+                },
               },
             },
           },
-        })
-      : [];
+          AND: [
+            {
+              OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+            },
+            {
+              OR: [
+                { audience: "CIRCLE" },
+                ...(orgIds.length > 0
+                  ? [
+                      {
+                        audience: "ORGANIZATION" as const,
+                        user: {
+                          memberships: {
+                            some: { organizationId: { in: orgIds } },
+                          },
+                        },
+                      },
+                    ]
+                  : []),
+              ],
+            },
+          ],
+        },
+        orderBy: { updatedAt: "desc" },
+        include: {
+          user: {
+            select: {
+              id: true,
+              displayName: true,
+              avatarColor: true,
+              avatarUrl: true,
+            },
+          },
+        },
+      }),
+    ]);
 
   const sharedAvailability = availability.filter(
     (item, index, all) =>

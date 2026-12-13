@@ -8,6 +8,7 @@ import "./globals.css";
 import { ThemeProvider } from "@/components/theme-provider";
 import { PwaRegister } from "@/components/pwa-register";
 import { OfflineIndicator } from "@/components/offline-indicator";
+import { ScribbleTransition } from "@/components/ui/scribble-transition";
 
 const jost = Jost({
   subsets: ["latin"],
@@ -83,6 +84,7 @@ export default function RootLayout({
         <ThemeProvider>
           <OfflineIndicator />
           {children}
+          <ScribbleTransition />
           <PwaRegister />
         </ThemeProvider>
       </body>

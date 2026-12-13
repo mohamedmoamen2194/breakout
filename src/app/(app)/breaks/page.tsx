@@ -3,6 +3,7 @@ import Link from "next/link";
 import {
   ArrowRight,
   CalendarClock,
+  CheckCircle2,
   ChevronDown,
   Coffee,
   History,
@@ -46,10 +47,16 @@ function toTimeInput(date: Date, timeZone: string) {
   }).format(date);
 }
 
-export default async function BreaksPage() {
+export default async function BreaksPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ applied?: string }>;
+}) {
   const user = await requireUser();
   const now = new Date();
   const timeZone = user.timezone;
+  const { applied } = await searchParams;
+  const appliedCount = Number.parseInt(applied ?? "", 10);
 
   const [config, snapshot, active, recentSessions, weekSessions] =
     await Promise.all([
@@ -126,6 +133,25 @@ export default async function BreaksPage() {
           </>
         }
       />
+
+      {Number.isFinite(appliedCount) && appliedCount > 0 ? (
+        <Card variant="filled" padding="md" className="flex items-start gap-3">
+          <CheckCircle2
+            className="mt-0.5 size-5 text-primary"
+            aria-hidden="true"
+          />
+          <div>
+            <p className="font-display text-base font-semibold text-on-surface">
+              Shared plan applied
+            </p>
+            <p className="text-sm leading-6 text-on-surface-variant">
+              Added {appliedCount} break{" "}
+              {appliedCount === 1 ? "slot" : "slots"} from the circle plan to
+              today. Adjust or remove them below.
+            </p>
+          </div>
+        </Card>
+      ) : null}
 
       <div className="grid grid-cols-3 gap-2 sm:gap-4">
         <Card padding="sm" className="min-w-0 space-y-1">

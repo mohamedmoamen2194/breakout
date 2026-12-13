@@ -82,7 +82,14 @@ export default async function CirclesPage() {
       include: { circle: true },
     }),
     db.circleMembership.findMany({
-      where: { status: "REQUESTED" },
+      where: {
+        status: "REQUESTED",
+        circle: {
+          memberships: {
+            some: { userId: user.id, role: "OWNER", status: "ACTIVE" },
+          },
+        },
+      },
       include: {
         circle: { include: { memberships: { where: { status: "ACTIVE", role: "OWNER" } } } },
         user: { select: { id: true, displayName: true, avatarColor: true, avatarUrl: true } },

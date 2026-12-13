@@ -6,6 +6,8 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/current-user";
 import { destroySession } from "@/lib/auth/session";
+import { getEffectiveBreakConfig, getTodaySnapshot } from "@/lib/break-service";
+import { startOfUtcDay } from "@/lib/utils";
 
 export type MessageActionState = {
   error: string | null;
@@ -104,6 +106,251 @@ export async function votePollAction(formData: FormData): Promise<void> {
 
   revalidatePath(`/circles/${circleId}`);
   redirect(`/circles/${circleId}#poll-${pollId}`);
+}
+
+export type PollActionState = {
+  error: string | null;
+  createdPollId: string | null;
+};
+
+const pollSchema = z.object({
+  circleId: z.string().min(1),
+  question: z
+    .string()
+    .trim()
+    .min(3, "Write a poll question.")
+    .max(140, "Keep the question under 140 characters."),
+  options: z
+    .array(z.string().trim().min(1).max(60, "Keep options under 60 characters."))
+    .min(2, "Add at least two options.")
+    .max(6, "Keep it to six options or fewer."),
+});
+
+export async function createPollAction(
+  _previous: PollActionState,
+  formData: FormData,
+): Promise<PollActionState> {
+  const user = await requireUser();
+  const rawOptions = formData
+    .getAll("options")
+    .map((value) => String(value).trim())
+    .filter((value) => value.length > 0);
+
+  const parsed = pollSchema.safeParse({
+    circleId: formData.get("circleId"),
+    question: formData.get("question"),
+    options: rawOptions,
+  });
+
+  if (!parsed.success) {
+    return {
+      error: parsed.error.issues[0]?.message ?? "Check the poll details.",
+      createdPollId: null,
+    };
+  }
+
+  const membership = await requireMembership(
+    user.id,
+    parsed.data.circleId,
+  );
+  if (!membership) {
+    return {
+      error: "You are not a member of this circle.",
+      createdPollId: null,
+    };
+  }
+
+  const seen = new Set<string>();
+  const options = parsed.data.options.filter((label) => {
+    const key = label.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+
+  if (options.length < 2) {
+    return { error: "Add at least two distinct options.", createdPollId: null };
+  }
+
+  const poll = await db.poll.create({
+    data: {
+      circleId: parsed.data.circleId,
+      createdById: user.id,
+      question: parsed.data.question,
+      options: { create: options.map((label) => ({ label })) },
+    },
+  });
+
+  revalidatePath(`/circles/${parsed.data.circleId}`);
+  revalidatePath("/home");
+
+  return { error: null, createdPollId: poll.id };
+}
+
+export type SharePlanActionState = {
+  error: string | null;
+  sharedAt: number | null;
+};
+
+export async function shareDayPlanAction(
+  _previous: SharePlanActionState,
+  formData: FormData,
+): Promise<SharePlanActionState> {
+  const user = await requireUser();
+  const circleId = formData.get("circleId");
+
+  if (typeof circleId !== "string" || !circleId) {
+    return { error: "Missing circle.", sharedAt: null };
+  }
+
+  const membership = await requireMembership(user.id, circleId);
+  if (!membership) {
+    return { error: "You are not a member of this circle.", sharedAt: null };
+  }
+
+  const snapshot = await getTodaySnapshot(user.id);
+  if (snapshot.slots.length === 0) {
+    return {
+      error: "Add a break slot before sharing your plan.",
+      sharedAt: null,
+    };
+  }
+
+  const timeZone = user.timezone;
+  const slots = snapshot.slots.map((slot) => ({
+    time: new Intl.DateTimeFormat("en-GB", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+      timeZone,
+    }).format(new Date(slot.plannedStart)),
+    duration: slot.plannedDurationMinutes,
+    note: slot.note,
+  }));
+
+  const body = JSON.stringify({
+    kind: "break-plan",
+    slots,
+    totalMinutes: snapshot.plannedMinutes,
+  });
+
+  await db.message.create({
+    data: {
+      circleId,
+      senderId: user.id,
+      type: "GROUP_BREAK",
+      body,
+    },
+  });
+
+  revalidatePath(`/circles/${circleId}`);
+  revalidatePath("/home");
+
+  return { error: null, sharedAt: Date.now() };
+}
+
+export async function applySharedPlanAction(formData: FormData): Promise<void> {
+  const user = await requireUser();
+  const circleId = formData.get("circleId");
+  const messageId = formData.get("messageId");
+
+  if (typeof circleId !== "string" || typeof messageId !== "string") return;
+
+  const membership = await requireMembership(user.id, circleId);
+  if (!membership) return;
+
+  const message = await db.message.findFirst({
+    where: { id: messageId, circleId, type: "GROUP_BREAK" },
+  });
+  if (!message) return;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(message.body);
+  } catch {
+    return;
+  }
+
+  const plan = parsed as {
+    kind?: unknown;
+    slots?: Array<{ time?: unknown; duration?: unknown; note?: unknown }>;
+  };
+  if (plan.kind !== "break-plan" || !Array.isArray(plan.slots)) return;
+
+  const [config, snapshot] = await Promise.all([
+    getEffectiveBreakConfig(user.id),
+    getTodaySnapshot(user.id),
+  ]);
+
+  const dayStart = startOfUtcDay();
+  let available =
+    config.dailyAllowanceMinutes - snapshot.usedMinutes - snapshot.plannedMinutes;
+
+  const intervals = snapshot.slots.map((slot) => {
+    const start = new Date(slot.plannedStart).getTime();
+    return { start, end: start + slot.plannedDurationMinutes * 60_000 };
+  });
+
+  const toCreate: {
+    plannedStart: Date;
+    duration: number;
+    note: string | null;
+  }[] = [];
+
+  for (const candidate of plan.slots) {
+    if (typeof candidate?.time !== "string") continue;
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(candidate.time)) continue;
+
+    let duration = Number(candidate.duration);
+    if (!Number.isFinite(duration)) continue;
+    duration = Math.round(duration);
+    if (duration < 5 || duration > 240) continue;
+    if (duration > available) continue;
+
+    const [hours, minutes] = candidate.time.split(":").map(Number);
+    const plannedStart = new Date(
+      dayStart.getTime() + (hours * 60 + minutes) * 60_000,
+    );
+    const start = plannedStart.getTime();
+    const end = start + duration * 60_000;
+
+    if (!config.allowOverlappingSlots) {
+      const clash = [...intervals, ...toCreate.map((slot) => {
+        const slotStart = new Date(slot.plannedStart).getTime();
+        return { start: slotStart, end: slotStart + slot.duration * 60_000 };
+      })].some((interval) => start < interval.end && interval.start < end);
+      if (clash) continue;
+    }
+
+    toCreate.push({
+      plannedStart,
+      duration,
+      note:
+        typeof candidate.note === "string"
+          ? candidate.note.slice(0, 80)
+          : null,
+    });
+    available -= duration;
+  }
+
+  if (toCreate.length > 0) {
+    await db.breakSlot.createMany({
+      data: toCreate.map((slot) => ({
+        userId: user.id,
+        breakPolicyId: config.policyId,
+        day: dayStart,
+        plannedStart: slot.plannedStart,
+        plannedDurationMinutes: slot.duration,
+        note: slot.note,
+        status: "PLANNED" as const,
+      })),
+    });
+  }
+
+  revalidatePath("/breaks");
+  revalidatePath("/home");
+  revalidatePath(`/circles/${circleId}`);
+  redirect(`/breaks?applied=${toCreate.length}`);
 }
 
 export async function joinCircleAction(formData: FormData): Promise<void> {

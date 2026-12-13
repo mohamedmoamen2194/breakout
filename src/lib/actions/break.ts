@@ -6,7 +6,6 @@ import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/current-user";
 import {
-  getActiveSession,
   getEffectiveBreakConfig,
   getTodaySnapshot,
   minutesBetween,
@@ -29,13 +28,15 @@ export async function startBreakAction(
   void _formData;
   const user = await requireUser();
 
-  const existing = await getActiveSession(user.id);
-  if (existing) {
+  const [config, snapshot] = await Promise.all([
+    getEffectiveBreakConfig(user.id),
+    getTodaySnapshot(user.id),
+  ]);
+
+  if (snapshot.active) {
     redirect("/breaks/active");
   }
 
-  const config = await getEffectiveBreakConfig(user.id);
-  const snapshot = await getTodaySnapshot(user.id);
   const remainingMinutes = Math.max(
     0,
     config.dailyAllowanceMinutes - snapshot.usedMinutes,
@@ -65,30 +66,33 @@ export async function startBreakAction(
   const plannedDurationMinutes =
     startableSlot?.plannedDurationMinutes ?? Math.min(15, remainingMinutes);
 
+  const sessionData = {
+    userId: user.id,
+    organizationId: config.organizationId,
+    breakPolicyId: config.policyId,
+    breakSlotId: startableSlot?.id ?? null,
+    startedAt: now,
+    plannedDurationMinutes,
+    status: "RUNNING" as const,
+  };
+
   try {
-    await db.breakSession.create({
-      data: {
-        userId: user.id,
-        organizationId: config.organizationId,
-        breakPolicyId: config.policyId,
-        breakSlotId: startableSlot?.id ?? null,
-        startedAt: now,
-        plannedDurationMinutes,
-        status: "RUNNING",
-      },
-    });
+    if (startableSlot) {
+      await db.$transaction([
+        db.breakSession.create({ data: sessionData }),
+        db.breakSlot.update({
+          where: { id: startableSlot.id },
+          data: { status: "CONSUMED" },
+        }),
+      ]);
+    } else {
+      await db.breakSession.create({ data: sessionData });
+    }
   } catch (error) {
     if (isUniqueConstraintError(error)) {
       redirect("/breaks/active");
     }
     throw error;
-  }
-
-  if (startableSlot) {
-    await db.breakSlot.update({
-      where: { id: startableSlot.id },
-      data: { status: "CONSUMED" },
-    });
   }
 
   revalidatePath("/home");
@@ -108,9 +112,12 @@ export async function endBreakAction(
     return { error: "The break session is missing. Refresh and try again." };
   }
 
-  const session = await db.breakSession.findFirst({
-    where: { id: sessionId, userId: user.id },
-  });
+  const [session, config] = await Promise.all([
+    db.breakSession.findFirst({
+      where: { id: sessionId, userId: user.id },
+    }),
+    getEffectiveBreakConfig(user.id),
+  ]);
 
   if (!session) {
     return { error: "That break session could not be found." };
@@ -122,23 +129,25 @@ export async function endBreakAction(
 
   const now = new Date();
   const actualDurationMinutes = minutesBetween(session.startedAt, now);
-  const config = await getEffectiveBreakConfig(user.id);
 
-  await db.breakSession.update({
-    where: { id: session.id },
-    data: {
-      endedAt: now,
-      actualDurationMinutes,
-      status: "COMPLETED",
-    },
-  });
-
-  if (session.breakSlotId) {
-    await db.breakSlot.update({
-      where: { id: session.breakSlotId },
-      data: { status: "CONSUMED" },
-    });
-  }
+  await db.$transaction([
+    db.breakSession.update({
+      where: { id: session.id },
+      data: {
+        endedAt: now,
+        actualDurationMinutes,
+        status: "COMPLETED",
+      },
+    }),
+    ...(session.breakSlotId
+      ? [
+          db.breakSlot.update({
+            where: { id: session.breakSlotId },
+            data: { status: "CONSUMED" },
+          }),
+        ]
+      : []),
+  ]);
 
   const dayStart = new Date(now);
   dayStart.setUTCHours(0, 0, 0, 0);
@@ -157,37 +166,32 @@ export async function endBreakAction(
   const allowanceExceeded = usedMinutes > config.dailyAllowanceMinutes;
   const dayKey = dayStart.toISOString().slice(0, 10);
 
-  await db.notification
-    .create({
-      data: {
-        recipientId: user.id,
-        type: "BREAK_COMPLETED",
-        title: "Break recorded",
-        body: `Your ${actualDurationMinutes}-minute break was saved.`,
-        href: "/breaks/history",
-        dedupeKey: `break-completed:${session.id}`,
-      },
-    })
-    .catch((error: unknown) => {
-      if (!isUniqueConstraintError(error)) throw error;
-    });
+  const notifications: Prisma.NotificationCreateManyInput[] = [
+    {
+      recipientId: user.id,
+      type: "BREAK_COMPLETED",
+      title: "Break recorded",
+      body: `Your ${actualDurationMinutes}-minute break was saved.`,
+      href: "/breaks/history",
+      dedupeKey: `break-completed:${session.id}`,
+    },
+  ];
 
   if (allowanceExceeded) {
-    await db.notification
-      .create({
-        data: {
-          recipientId: user.id,
-          type: "ALLOWANCE_EXCEEDED",
-          title: "Daily break allowance exceeded",
-          body: `You have used ${usedMinutes} of ${config.dailyAllowanceMinutes} minutes today.`,
-          href: "/breaks",
-          dedupeKey: `allowance-exceeded:${user.id}:${dayKey}`,
-        },
-      })
-      .catch((error: unknown) => {
-        if (!isUniqueConstraintError(error)) throw error;
-      });
+    notifications.push({
+      recipientId: user.id,
+      type: "ALLOWANCE_EXCEEDED",
+      title: "Daily break allowance exceeded",
+      body: `You have used ${usedMinutes} of ${config.dailyAllowanceMinutes} minutes today.`,
+      href: "/breaks",
+      dedupeKey: `allowance-exceeded:${user.id}:${dayKey}`,
+    });
   }
+
+  await db.notification.createMany({
+    data: notifications,
+    skipDuplicates: true,
+  });
 
   revalidatePath("/home");
   revalidatePath("/breaks");

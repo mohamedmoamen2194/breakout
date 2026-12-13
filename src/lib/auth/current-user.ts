@@ -8,19 +8,29 @@ export const getCurrentUser = cache(async () => {
   const session = await getSession();
   if (!session) return null;
 
-  return db.user.findUnique({
-    where: { id: session.userId },
-    include: {
-      profile: true,
-      personalSettings: true,
-      memberships: {
-        where: { status: "ACTIVE" },
-        include: { organization: true },
-        orderBy: { createdAt: "asc" },
-        take: 1,
+  // Run the user row and the active organization membership in parallel so
+  // authentication costs a single database round-trip wave.
+  const [user, membership] = await Promise.all([
+    db.user.findUnique({
+      where: { id: session.userId },
+      include: {
+        profile: true,
+        personalSettings: true,
       },
-    },
-  });
+    }),
+    db.organizationMembership.findFirst({
+      where: { userId: session.userId, status: "ACTIVE" },
+      include: { organization: true },
+      orderBy: { createdAt: "asc" },
+    }),
+  ]);
+
+  if (!user) return null;
+
+  return {
+    ...user,
+    memberships: membership ? [membership] : [],
+  };
 });
 
 export type CurrentUser = NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>;

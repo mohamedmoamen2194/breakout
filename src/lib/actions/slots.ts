@@ -93,38 +93,33 @@ export async function saveSlotAction(
   }
 
   try {
-    await db.$transaction(async (tx) => {
-      if (id) {
-        const updated = await tx.breakSlot.updateMany({
-          where: { id, userId: user.id },
-          data: {
-            plannedStart,
-            plannedDurationMinutes: duration,
-            note: note || null,
-            breakPolicyId: config.policyId,
-          },
-        });
-        if (updated.count === 0) {
-          throw new Error("SLOT_NOT_FOUND");
-        }
-      } else {
-        await tx.breakSlot.create({
-          data: {
-            userId: user.id,
-            breakPolicyId: config.policyId,
-            day: dayStart,
-            plannedStart,
-            plannedDurationMinutes: duration,
-            note: note || null,
-            status: "PLANNED",
-          },
-        });
+    if (id) {
+      const updated = await db.breakSlot.updateMany({
+        where: { id, userId: user.id },
+        data: {
+          plannedStart,
+          plannedDurationMinutes: duration,
+          note: note || null,
+          breakPolicyId: config.policyId,
+        },
+      });
+      if (updated.count === 0) {
+        return { error: "That break slot could not be found." };
       }
-    });
-  } catch (error) {
-    if ((error as Error).message === "SLOT_NOT_FOUND") {
-      return { error: "That break slot could not be found." };
+    } else {
+      await db.breakSlot.create({
+        data: {
+          userId: user.id,
+          breakPolicyId: config.policyId,
+          day: dayStart,
+          plannedStart,
+          plannedDurationMinutes: duration,
+          note: note || null,
+          status: "PLANNED",
+        },
+      });
     }
+  } catch {
     return { error: "Failed to save break slot. Please try again." };
   }
 

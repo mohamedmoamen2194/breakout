@@ -3,17 +3,18 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
   ArrowLeft,
+  BarChart3,
+  CalendarClock,
   Check,
   MessageSquare,
   Mail,
-  ShoppingBag,
-  Sparkles,
   Utensils,
   Users,
 } from "lucide-react";
 import { requireUser } from "@/lib/auth/current-user";
 import { db } from "@/lib/db";
 import {
+  applySharedPlanAction,
   inviteCircleMembersAction,
   manageJoinRequestAction,
   votePollAction,
@@ -24,10 +25,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Avatar, AvatarGroup } from "@/components/ui/avatar";
 import { SectionHeading } from "@/components/ui/section-heading";
+import { DoubleTabCard } from "@/components/ui/double-tab-card";
 import { MessageComposer } from "@/components/circles/message-composer";
+import { ChatTools } from "@/components/circles/chat-tools";
+import { OrderCard } from "@/components/circles/order-card";
 import {
   cn,
   formatClock,
+  formatMinutes,
   formatMoney,
   formatRelativeTime,
 } from "@/lib/utils";
@@ -48,6 +53,24 @@ const availabilityTone = {
   AWAY: "outline",
 } as const;
 
+type SharedPlan = {
+  kind: string;
+  slots: { time: string; duration: number; note: string | null }[];
+  totalMinutes?: number;
+};
+
+function parseSharedPlan(body: string): SharedPlan | null {
+  try {
+    const data = JSON.parse(body) as Partial<SharedPlan>;
+    if (data?.kind === "break-plan" && Array.isArray(data.slots)) {
+      return data as SharedPlan;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export default async function CircleDetailPage({
   params,
 }: {
@@ -57,7 +80,7 @@ export default async function CircleDetailPage({
   const user = await requireUser();
   const timeZone = user.timezone;
 
-  const circle = await db.circle.findFirst({
+  const circleBase = await db.circle.findFirst({
     where: {
       id,
       memberships: { some: { userId: user.id, status: "ACTIVE" } },
@@ -78,106 +101,132 @@ export default async function CircleDetailPage({
         },
         orderBy: { joinedAt: "asc" },
       },
-      messages: {
-        orderBy: { createdAt: "desc" },
-        take: 50,
-        include: {
-          sender: {
-            select: {
-              id: true,
-              displayName: true,
-              avatarColor: true,
-              avatarUrl: true,
-            },
-          },
-          reactions: true,
-        },
-      },
-      polls: {
-        orderBy: { createdAt: "desc" },
-        take: 3,
-        include: {
-          options: {
-            include: {
-              votes: {
-                include: {
-                  user: {
-                    select: {
-                      id: true,
-                      displayName: true,
-                      avatarColor: true,
-                    },
-                  },
-                },
-              },
-              foodSuggestion: true,
-            },
-          },
-          createdBy: { select: { displayName: true } },
-        },
-      },
-      foodSuggestions: {
-        orderBy: { createdAt: "desc" },
-        take: 6,
-        include: { suggestedBy: { select: { displayName: true } } },
-      },
-      orderSummaries: {
-        orderBy: { createdAt: "desc" },
-        take: 1,
-        include: {
-          items: {
-            include: {
-              user: {
-                select: { id: true, displayName: true, avatarColor: true },
-              },
-            },
-          },
-          createdBy: { select: { displayName: true } },
-        },
-      },
     },
   });
 
-  if (!circle) {
+  if (!circleBase) {
     notFound();
   }
 
-  const isOwner = circle.ownerId === user.id;
+  const isOwner = circleBase.ownerId === user.id;
+  const memberIds = circleBase.memberships.map(
+    (membership) => membership.userId,
+  );
 
-  const orgMembers = isOwner && circle.organizationId
-    ? await db.user.findMany({
-        where: {
-          memberships: {
-            some: { organizationId: circle.organizationId, status: "ACTIVE" },
+  const [
+    messagesDesc,
+    polls,
+    foodSuggestions,
+    orderSummaries,
+    orgMembers,
+    pendingRequests,
+    availability,
+  ] = await Promise.all([
+    db.message.findMany({
+      where: { circleId: circleBase.id },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+      include: {
+        sender: {
+          select: {
+            id: true,
+            displayName: true,
+            avatarColor: true,
+            avatarUrl: true,
           },
-          circleMemberships: { none: { circleId: circle.id } },
         },
-        select: {
-          id: true,
-          displayName: true,
-          avatarColor: true,
-          avatarUrl: true,
+        reactions: true,
+      },
+    }),
+    db.poll.findMany({
+      where: { circleId: circleBase.id },
+      orderBy: { createdAt: "desc" },
+      take: 12,
+      include: {
+        options: {
+          include: {
+            votes: {
+              include: {
+                user: {
+                  select: {
+                    id: true,
+                    displayName: true,
+                    avatarColor: true,
+                  },
+                },
+              },
+            },
+            foodSuggestion: true,
+          },
         },
-        orderBy: { displayName: "asc" },
-      })
-    : [];
-
-  const pendingRequests = isOwner
-    ? await db.circleMembership.findMany({
-        where: { circleId: circle.id, status: "REQUESTED" },
-        include: {
-          user: { select: { id: true, displayName: true, avatarColor: true, avatarUrl: true } },
+        createdBy: { select: { displayName: true } },
+      },
+    }),
+    db.foodSuggestion.findMany({
+      where: { circleId: circleBase.id },
+      orderBy: { createdAt: "desc" },
+      take: 6,
+      include: { suggestedBy: { select: { displayName: true } } },
+    }),
+    db.groupOrderSummary.findMany({
+      where: { circleId: circleBase.id, status: "DRAFT" },
+      orderBy: { updatedAt: "desc" },
+      take: 1,
+      include: {
+        items: {
+          orderBy: { label: "asc" },
+          include: {
+            user: {
+              select: {
+                id: true,
+                displayName: true,
+                avatarColor: true,
+                avatarUrl: true,
+              },
+            },
+          },
         },
-        orderBy: { joinedAt: "asc" },
-      })
-    : [];
-
-  const messages = [...circle.messages].reverse();
-  const memberIds = circle.memberships.map((membership) => membership.userId);
-
-  const availability =
+        createdBy: { select: { displayName: true } },
+      },
+    }),
+    isOwner && circleBase.organizationId
+      ? db.user.findMany({
+          where: {
+            memberships: {
+              some: {
+                organizationId: circleBase.organizationId,
+                status: "ACTIVE",
+              },
+            },
+            circleMemberships: { none: { circleId: circleBase.id } },
+          },
+          select: {
+            id: true,
+            displayName: true,
+            avatarColor: true,
+            avatarUrl: true,
+          },
+          orderBy: { displayName: "asc" },
+        })
+      : [],
+    isOwner
+      ? db.circleMembership.findMany({
+          where: { circleId: circleBase.id, status: "REQUESTED" },
+          include: {
+            user: {
+              select: {
+                id: true,
+                displayName: true,
+                avatarColor: true,
+                avatarUrl: true,
+              },
+            },
+          },
+          orderBy: { joinedAt: "asc" },
+        })
+      : [],
     memberIds.length > 0
-      ? await db.availability.findMany({
+      ? db.availability.findMany({
           where: {
             userId: { in: memberIds },
             AND: [
@@ -190,14 +239,14 @@ export default async function CircleDetailPage({
               {
                 OR: [
                   { audience: "CIRCLE" },
-                  ...(circle.organizationId
+                  ...(circleBase.organizationId
                     ? [
                         {
                           audience: "ORGANIZATION" as const,
                           user: {
                             memberships: {
                               some: {
-                                organizationId: circle.organizationId,
+                                organizationId: circleBase.organizationId,
                               },
                             },
                           },
@@ -210,7 +259,33 @@ export default async function CircleDetailPage({
           },
           orderBy: { updatedAt: "desc" },
         })
-      : [];
+      : [],
+  ]);
+
+  const circle = {
+    ...circleBase,
+    messages: messagesDesc,
+    polls,
+    foodSuggestions,
+    orderSummaries,
+  };
+
+  const messages = [...circle.messages].reverse();
+
+  const timeline = [
+    ...messages.map((message) => ({
+      kind: "message" as const,
+      id: message.id,
+      createdAt: new Date(message.createdAt).getTime(),
+      message,
+    })),
+    ...circle.polls.map((poll) => ({
+      kind: "poll" as const,
+      id: poll.id,
+      createdAt: new Date(poll.createdAt).getTime(),
+      poll,
+    })),
+  ].sort((a, b) => a.createdAt - b.createdAt);
 
   const availabilityByUser = new Map<string, (typeof availability)[number]>();
   for (const item of availability) {
@@ -219,15 +294,13 @@ export default async function CircleDetailPage({
     }
   }
 
-  const latestSummary = circle.orderSummaries[0] ?? null;
-  const summaryTotal = latestSummary
-    ? latestSummary.estimatedTotalCents ??
-      latestSummary.items.reduce(
-        (total, item) =>
-          total + (item.unitPriceCents ?? 0) * item.quantity,
-        0,
-      )
-    : null;
+  const orderDraft = circle.orderSummaries[0] ?? null;
+  const orderItems = (orderDraft?.items ?? []).map((item) => ({
+    id: item.id,
+    label: item.label,
+    quantity: item.quantity,
+    addedBy: item.user,
+  }));
 
   return (
     <div className="space-y-6">
@@ -383,13 +456,218 @@ export default async function CircleDetailPage({
           </div>
 
           <div className="flex-1 space-y-4 overflow-y-auto bg-surface-container-lowest px-4 py-4">
-            {messages.length === 0 ? (
+            {timeline.length === 0 ? (
               <p className="py-10 text-center text-sm text-on-surface-variant">
                 No messages yet. Say hello to the circle.
               </p>
             ) : (
-              messages.map((message) => {
+              timeline.map((entry) => {
+                if (entry.kind === "poll") {
+                  const poll = entry.poll;
+                  const totalVotes = poll.options.reduce(
+                    (total, option) => total + option.votes.length,
+                    0,
+                  );
+                  const myVote = poll.options.find((option) =>
+                    option.votes.some((vote) => vote.userId === user.id),
+                  );
+                  const isOpen = poll.status === "OPEN";
+
+                  return (
+                    <DoubleTabCard
+                      key={`poll-${poll.id}`}
+                      id={`poll-${poll.id}`}
+                      className="scroll-mt-24"
+                      primaryTab={
+                        <>
+                          <BarChart3 className="size-3" aria-hidden="true" />
+                          Poll
+                        </>
+                      }
+                      secondaryTab={`${totalVotes} ${totalVotes === 1 ? "vote" : "votes"}`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-on-surface">
+                            {poll.question}
+                          </p>
+                          <p className="text-[11px] text-on-surface-variant">
+                            By {poll.createdBy.displayName}
+                          </p>
+                        </div>
+                        <Badge variant={isOpen ? "secondary" : "neutral"} size="sm">
+                          {isOpen ? "Open" : poll.status.toLowerCase()}
+                        </Badge>
+                      </div>
+
+                      <ul className="mt-2 space-y-1.5">
+                        {poll.options.map((option) => {
+                          const count = option.votes.length;
+                          const percentage =
+                            totalVotes > 0 ? (count / totalVotes) * 100 : 0;
+                          const selected = myVote?.id === option.id;
+                          return (
+                            <li key={option.id}>
+                              <form action={votePollAction}>
+                                <input
+                                  type="hidden"
+                                  name="circleId"
+                                  value={circle.id}
+                                />
+                                <input
+                                  type="hidden"
+                                  name="pollId"
+                                  value={poll.id}
+                                />
+                                <input
+                                  type="hidden"
+                                  name="optionId"
+                                  value={option.id}
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={!isOpen}
+                                  className={cn(
+                                    "relative w-full overflow-hidden rounded-lg border px-2.5 py-2 text-left transition-colors",
+                                    selected
+                                      ? "border-primary bg-primary-container/10"
+                                      : "border-outline-variant hover:bg-surface-container-high",
+                                    !isOpen && "cursor-default",
+                                  )}
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    className="absolute inset-y-0 left-0 bg-primary/10"
+                                    style={{ width: `${percentage}%` }}
+                                  />
+                                  <span className="relative flex items-center justify-between gap-2">
+                                    <span className="flex min-w-0 items-center gap-1.5">
+                                      {selected ? (
+                                        <Check
+                                          className="size-3.5 shrink-0 text-primary"
+                                          aria-hidden="true"
+                                        />
+                                      ) : (
+                                        <span className="size-3.5 shrink-0 rounded-[2px] border border-outline" />
+                                      )}
+                                      <span className="truncate text-xs font-medium text-on-surface">
+                                        {option.label}
+                                      </span>
+                                    </span>
+                                    <span className="shrink-0 text-[11px] font-semibold text-on-surface-variant">
+                                      {count} · {Math.round(percentage)}%
+                                    </span>
+                                  </span>
+                                </button>
+                              </form>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      <p className="mt-2 text-[10px] text-on-surface-variant">
+                        {isOpen ? "Tap an option to vote." : "Voting is closed."}
+                      </p>
+                    </DoubleTabCard>
+                  );
+                }
+
+                const message = entry.message;
                 const mine = message.senderId === user.id;
+                const sharedPlan =
+                  message.type === "GROUP_BREAK"
+                    ? parseSharedPlan(message.body)
+                    : null;
+
+                if (sharedPlan) {
+                  const totalMinutes =
+                    sharedPlan.totalMinutes ??
+                    sharedPlan.slots.reduce(
+                      (sum, slot) => sum + (slot.duration ?? 0),
+                      0,
+                    );
+
+                  return (
+                    <DoubleTabCard
+                      key={message.id}
+                      primaryTab={
+                        <>
+                          <CalendarClock className="size-3" aria-hidden="true" />
+                          Break plan
+                        </>
+                      }
+                      secondaryTab={formatMinutes(totalMinutes)}
+                      bodyClassName="bg-primary-container/5"
+                    >
+                      <div className="flex items-center gap-2">
+                        <Avatar
+                          name={message.sender.displayName}
+                          color={message.sender.avatarColor}
+                          src={message.sender.avatarUrl}
+                          size="xs"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs font-semibold text-on-surface">
+                            {mine ? "You" : message.sender.displayName} shared a
+                            break plan
+                          </p>
+                          <p className="text-[10px] text-on-surface-variant">
+                            {formatClock(message.createdAt, timeZone)} ·{" "}
+                            {sharedPlan.slots.length}{" "}
+                            {sharedPlan.slots.length === 1 ? "slot" : "slots"}
+                          </p>
+                        </div>
+                      </div>
+
+                      <ul className="mt-2 space-y-1">
+                        {sharedPlan.slots.map((slot, index) => (
+                          <li
+                            key={`${slot.time}-${index}`}
+                            className="flex items-center justify-between gap-2 rounded-lg bg-surface-container px-2.5 py-1.5 text-xs"
+                          >
+                            <span className="font-mono font-semibold text-on-surface">
+                              {slot.time} · {formatMinutes(slot.duration)}
+                            </span>
+                            {slot.note ? (
+                              <span className="truncate text-on-surface-variant">
+                                {slot.note}
+                              </span>
+                            ) : null}
+                          </li>
+                        ))}
+                      </ul>
+
+                      {!mine ? (
+                        <form action={applySharedPlanAction} className="mt-2.5">
+                          <input
+                            type="hidden"
+                            name="circleId"
+                            value={circle.id}
+                          />
+                          <input
+                            type="hidden"
+                            name="messageId"
+                            value={message.id}
+                          />
+                          <Button
+                            type="submit"
+                            size="sm"
+                            variant="primary-container"
+                            className="w-full"
+                          >
+                            <Check aria-hidden="true" />
+                            Apply this plan
+                          </Button>
+                        </form>
+                      ) : (
+                        <p className="mt-2 text-[11px] text-on-surface-variant">
+                          Shared with the circle. Others can apply it with one
+                          tap.
+                        </p>
+                      )}
+                    </DoubleTabCard>
+                  );
+                }
+
                 const reactionCounts = message.reactions.reduce<
                   Record<string, number>
                 >((counts, reaction) => {
@@ -467,8 +745,15 @@ export default async function CircleDetailPage({
             )}
           </div>
 
+          <ChatTools circleId={circle.id} />
           <MessageComposer circleId={circle.id} />
         </Card>
+
+        <OrderCard
+          circleId={circle.id}
+          items={orderItems}
+          className="order-2"
+        />
 
         {circle.foodSuggestions.length > 0 ? (
           <Card padding="lg" className="order-4 space-y-3">
@@ -503,7 +788,7 @@ export default async function CircleDetailPage({
         </div>
 
         <div className="contents lg:block lg:space-y-5">
-          <Card padding="lg" className="order-2 space-y-3">
+          <Card padding="lg" className="order-5 space-y-3">
             <SectionHeading
               title="Members"
               action={
@@ -556,176 +841,6 @@ export default async function CircleDetailPage({
               })}
             </ul>
           </Card>
-
-          {circle.polls.map((poll) => {
-            const totalVotes = poll.options.reduce(
-              (total, option) => total + option.votes.length,
-              0,
-            );
-            const myVote = poll.options.find((option) =>
-              option.votes.some((vote) => vote.userId === user.id),
-            );
-            const isOpen = poll.status === "OPEN";
-
-            return (
-              <Card
-                key={poll.id}
-                id={`poll-${poll.id}`}
-                padding="lg"
-                className="order-3 space-y-4 scroll-mt-24"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <p className="label-overline text-primary">Food poll</p>
-                    <h2 className="mt-1 font-display text-base font-semibold text-on-surface">
-                      {poll.question}
-                    </h2>
-                    <p className="text-xs text-on-surface-variant">
-                      By {poll.createdBy.displayName} · {totalVotes} votes
-                    </p>
-                  </div>
-                  <Badge variant={isOpen ? "secondary" : "neutral"} size="md">
-                    {isOpen ? "Open" : poll.status.toLowerCase()}
-                  </Badge>
-                </div>
-
-                <ul className="space-y-2">
-                  {poll.options.map((option) => {
-                    const count = option.votes.length;
-                    const percentage =
-                      totalVotes > 0 ? (count / totalVotes) * 100 : 0;
-                    const selected = myVote?.id === option.id;
-                    const voters = option.votes
-                      .map((vote) => vote.user.displayName.split(" ")[0])
-                      .join(", ");
-
-                    return (
-                      <li key={option.id}>
-                        <form action={votePollAction}>
-                          <input
-                            type="hidden"
-                            name="circleId"
-                            value={circle.id}
-                          />
-                          <input type="hidden" name="pollId" value={poll.id} />
-                          <input
-                            type="hidden"
-                            name="optionId"
-                            value={option.id}
-                          />
-                          <button
-                            type="submit"
-                            disabled={!isOpen}
-                            className={cn(
-                              "relative w-full overflow-hidden rounded-xl border px-3 py-2.5 text-left transition-colors",
-                              selected
-                                ? "border-primary bg-primary-container/10"
-                                : "border-outline-variant hover:bg-surface-container-low",
-                              !isOpen && "cursor-default",
-                            )}
-                          >
-                            <span
-                              aria-hidden="true"
-                              className="absolute inset-y-0 left-0 bg-primary/10"
-                              style={{ width: `${percentage}%` }}
-                            />
-                            <span className="relative flex items-center justify-between gap-3">
-                              <span className="flex min-w-0 items-center gap-2">
-                                {selected ? (
-                                  <Check
-                                    className="size-4 shrink-0 text-primary"
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <span className="size-4 shrink-0 rounded-[2px] border border-outline" />
-                                )}
-                                <span className="min-w-0">
-                                  <span className="block truncate text-sm font-medium text-on-surface">
-                                    {option.label}
-                                  </span>
-                                  {voters ? (
-                                    <span className="block truncate text-[11px] text-on-surface-variant">
-                                      {voters}
-                                    </span>
-                                  ) : null}
-                                </span>
-                              </span>
-                              <span className="text-xs font-semibold text-on-surface-variant">
-                                {count} · {Math.round(percentage)}%
-                              </span>
-                            </span>
-                          </button>
-                        </form>
-                      </li>
-                    );
-                  })}
-                </ul>
-
-                <p className="text-[11px] text-on-surface-variant">
-                  {isOpen
-                    ? "Tap an option to vote. Choosing another option changes your vote."
-                    : "Voting is closed. Results reflect persisted votes."}
-                </p>
-              </Card>
-            );
-          })}
-
-          {latestSummary ? (
-            <Card padding="lg" className="order-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <ShoppingBag className="size-4 text-primary" aria-hidden="true" />
-                  <h2 className="font-display text-base font-semibold text-on-surface">
-                    Group order summary
-                  </h2>
-                </div>
-                <Badge
-                  variant={latestSummary.status === "CONFIRMED" ? "success" : "neutral"}
-                  size="md"
-                >
-                  {latestSummary.status === "CONFIRMED" ? "Confirmed by group" : "Draft"}
-                </Badge>
-              </div>
-
-              <ul className="space-y-2">
-                {latestSummary.items.map((item) => (
-                  <li
-                    key={item.id}
-                    className="flex items-center justify-between gap-2"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <Avatar
-                        name={item.user.displayName}
-                        color={item.user.avatarColor}
-                        size="xs"
-                      />
-                      <span className="truncate text-sm text-on-surface">
-                        {item.user.displayName.split(" ")[0]} · {item.label}
-                      </span>
-                    </div>
-                    <span className="text-xs font-semibold text-on-surface-variant">
-                      ×{item.quantity}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-
-              {summaryTotal ? (
-                <div className="flex items-center justify-between border-t border-outline-variant pt-3 text-sm">
-                  <span className="text-on-surface-variant">Estimated total</span>
-                  <span className="font-display text-lg font-semibold text-on-surface">
-                    {formatMoney(summaryTotal, latestSummary.currency)}
-                  </span>
-                </div>
-              ) : null}
-
-              <p className="flex items-start gap-1.5 rounded-lg bg-surface-container-low px-3 py-2 text-[11px] leading-4 text-on-surface-variant">
-                <Sparkles className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
-                Coordination only. No payment has been collected and no
-                restaurant order has been placed.
-              </p>
-            </Card>
-          ) : null}
         </div>
       </div>
     </div>
