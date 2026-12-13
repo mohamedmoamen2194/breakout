@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Bell,
   House,
@@ -91,9 +91,9 @@ export function BottomNav({ unreadCount }: { unreadCount: number }) {
 
         {/* Sliding active indicator pill */}
         <div
-          className="absolute left-0 top-0 bottom-0 h-[calc(100%-2px)] w-full z-[-1] rounded-xl bg-primary/10 pointer-events-none transition-all duration-300 ease-out"
+          className="absolute top-0 bottom-0 h-[calc(100%-2px)] z-[-1] rounded-xl bg-primary/10 pointer-events-none transition-all duration-300 ease-out"
           style={{
-            transform: `translateX(${(activeIndex / ITEMS.length) * 100}%)`,
+            left: `calc(${activeIndex} * ${100 / ITEMS.length}%)`,
             width: `${100 / ITEMS.length}%`,
           }}
         />
