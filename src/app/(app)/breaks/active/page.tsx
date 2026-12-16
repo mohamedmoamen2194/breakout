@@ -5,6 +5,7 @@ import { AlertTriangle, ArrowLeft, Info, Users } from "lucide-react";
 import { requireUser } from "@/lib/auth/current-user";
 import {
   getActiveSession,
+  getAllowanceForShift,
   getEffectiveBreakConfig,
   getTodaySnapshot,
 } from "@/lib/break-service";
@@ -28,7 +29,7 @@ export default async function ActiveBreakPage() {
 
   const [config, snapshot] = await Promise.all([
     getEffectiveBreakConfig(user.id),
-    getTodaySnapshot(user.id),
+    getTodaySnapshot(user.id, user.timezone),
   ]);
 
   const timeZone = user.timezone;
@@ -36,14 +37,17 @@ export default async function ActiveBreakPage() {
   const plannedEnd = active.plannedDurationMinutes
     ? addMinutes(active.startedAt, active.plannedDurationMinutes)
     : null;
+  const allowanceMinutes = getAllowanceForShift(
+    config.dailyAllowanceMinutes,
+    snapshot.shift,
+  );
   const remainingAllowance = Math.max(
     0,
-    config.dailyAllowanceMinutes - snapshot.usedMinutes,
+    allowanceMinutes - snapshot.usedMinutes,
   );
   const willExceedAllowance =
     active.plannedDurationMinutes !== null &&
-    snapshot.usedMinutes + active.plannedDurationMinutes >
-      config.dailyAllowanceMinutes;
+    snapshot.usedMinutes + active.plannedDurationMinutes > allowanceMinutes;
 
   return (
     <div className="space-y-6">
@@ -106,6 +110,14 @@ export default async function ActiveBreakPage() {
                   {plannedEnd ? formatClock(plannedEnd, timeZone) : "—"}
                 </dd>
               </div>
+              {snapshot.shift ? (
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="text-on-surface-variant">Today&apos;s shift</dt>
+                  <dd className="font-semibold text-on-surface">
+                    {snapshot.shift.name}
+                  </dd>
+                </div>
+              ) : null}
               <div className="flex items-center justify-between gap-3">
                 <dt className="text-on-surface-variant">
                   Daily allowance left

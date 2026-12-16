@@ -5,6 +5,7 @@ import { Sidebar } from "@/components/app-shell/sidebar";
 import { BottomNav } from "@/components/app-shell/bottom-nav";
 import { MobileHeader } from "@/components/app-shell/mobile-header";
 import { ActiveBreakBanner } from "@/components/break/active-break-banner";
+import { LiveSync } from "@/components/app-shell/live-sync";
 
 export default async function AppLayout({
   children,
@@ -25,6 +26,7 @@ export default async function AppLayout({
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-[1600px]">
+      <LiveSync />
       <Sidebar
         user={{
           id: user.id,

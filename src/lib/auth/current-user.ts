@@ -42,3 +42,26 @@ export async function requireUser(): Promise<CurrentUser> {
   }
   return user;
 }
+
+export async function requireUserLite() {
+  const session = await getSession();
+  if (!session) {
+    redirect("/login");
+  }
+
+  const user = await db.user.findUnique({
+    where: { id: session.userId },
+    select: {
+      id: true,
+      timezone: true,
+      status: true,
+      personalSettings: true,
+    },
+  });
+
+  if (!user || user.status !== "ACTIVE") {
+    redirect("/login");
+  }
+
+  return user;
+}

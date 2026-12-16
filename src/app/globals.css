@@ -272,6 +272,26 @@
     text-transform: uppercase;
   }
 
+  .animate-shift-card-roll {
+    transform-origin: center top;
+    backface-visibility: hidden;
+    animation: shiftCardRoll 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  @keyframes shiftCardRoll {
+    0% {
+      opacity: 0;
+      transform: translateY(-8px) rotateX(-82deg);
+    }
+    60% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 1;
+      transform: translateY(0) rotateX(0deg);
+    }
+  }
+
   .animate-steam-up {
     animation: steamUp 1.4s ease-out infinite;
   }

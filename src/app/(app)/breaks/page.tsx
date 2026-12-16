@@ -16,7 +16,9 @@ import { requireUser } from "@/lib/auth/current-user";
 import { db } from "@/lib/db";
 import {
   getActiveSession,
+  getAllowanceForShift,
   getEffectiveBreakConfig,
+  getShiftOptions,
   getTodaySnapshot,
 } from "@/lib/break-service";
 import { deleteSlotAction } from "@/lib/actions/slots";
@@ -28,6 +30,9 @@ import { SectionHeading } from "@/components/ui/section-heading";
 import { EmptyState } from "@/components/ui/empty-state";
 import { SlotForm } from "@/components/break/slot-form";
 import { StartBreakButton } from "@/components/break/start-break-button";
+import { DailyShiftPicker } from "@/components/shifts/daily-shift-picker";
+import { FixedShiftSummary } from "@/components/shifts/fixed-shift-summary";
+import { getShiftElapsedMinutes } from "@/lib/shifts";
 import {
   addMinutes,
   formatClock,
@@ -58,10 +63,10 @@ export default async function BreaksPage({
   const { applied } = await searchParams;
   const appliedCount = Number.parseInt(applied ?? "", 10);
 
-  const [config, snapshot, active, recentSessions, weekSessions] =
+  const [config, snapshot, active, recentSessions, weekSessions, shiftSetup] =
     await Promise.all([
       getEffectiveBreakConfig(user.id),
-      getTodaySnapshot(user.id),
+      getTodaySnapshot(user.id, timeZone),
       getActiveSession(user.id),
       db.breakSession.findMany({
         where: { userId: user.id, status: "COMPLETED" },
@@ -76,11 +81,25 @@ export default async function BreaksPage({
         },
         select: { actualDurationMinutes: true, startedAt: true },
       }),
+      getShiftOptions(
+        user.id,
+        user.personalSettings
+          ? {
+              shiftType: user.personalSettings.shiftType,
+              fixedStartTime: user.personalSettings.fixedStartTime,
+              fixedEndTime: user.personalSettings.fixedEndTime,
+            }
+          : null,
+      ),
     ]);
 
+  const allowanceMinutes = getAllowanceForShift(
+    config.dailyAllowanceMinutes,
+    snapshot.shift,
+  );
   const remainingMinutes = Math.max(
     0,
-    config.dailyAllowanceMinutes - snapshot.usedMinutes,
+    allowanceMinutes - snapshot.usedMinutes,
   );
   const unallocatedMinutes = Math.max(
     0,
@@ -120,7 +139,11 @@ export default async function BreaksPage({
               History
             </Link>
             {!active ? (
-              <StartBreakButton size="md" label="Start break" />
+              <StartBreakButton
+                size="md"
+                label="Start break"
+                disabled={!snapshot.shift}
+              />
             ) : (
               <Link
                 href="/breaks/active"
@@ -133,6 +156,42 @@ export default async function BreaksPage({
           </>
         }
       />
+
+      {shiftSetup.shiftType === "FLEXIBLE" ? (
+        <DailyShiftPicker
+          options={shiftSetup.options}
+          shiftType={shiftSetup.shiftType}
+          nowIso={now.toISOString()}
+          timeZone={timeZone}
+          selected={
+            snapshot.shift
+              ? {
+                  dayKey: snapshot.shift.dayKey,
+                  shiftId: snapshot.shift.shiftId,
+                  name: snapshot.shift.name,
+                  startTime: snapshot.shift.startTime,
+                  endTime: snapshot.shift.endTime,
+                  durationMinutes: snapshot.shift.durationMinutes,
+                  windowStart: snapshot.shift.windowStart.toISOString(),
+                  windowEnd: snapshot.shift.windowEnd.toISOString(),
+                  elapsedMinutes: getShiftElapsedMinutes(snapshot.shift, now),
+                }
+              : null
+          }
+        />
+      ) : snapshot.shift ? (
+        <FixedShiftSummary
+          shift={{
+            name: snapshot.shift.name,
+            startTime: snapshot.shift.startTime,
+            endTime: snapshot.shift.endTime,
+            durationMinutes: snapshot.shift.durationMinutes,
+            windowStart: snapshot.shift.windowStart.toISOString(),
+            windowEnd: snapshot.shift.windowEnd.toISOString(),
+          }}
+          initialElapsedMinutes={getShiftElapsedMinutes(snapshot.shift, now)}
+        />
+      ) : null}
 
       {Number.isFinite(appliedCount) && appliedCount > 0 ? (
         <Card variant="filled" padding="md" className="flex items-start gap-3">
@@ -159,10 +218,12 @@ export default async function BreaksPage({
             Allowance
           </p>
           <p className="font-display text-2xl font-bold text-on-surface sm:text-3xl">
-            {formatMinutes(config.dailyAllowanceMinutes)}
+            {formatMinutes(allowanceMinutes)}
           </p>
           <p className="truncate text-[11px] text-on-surface-variant sm:text-xs">
-            {config.source === "organization"
+            {snapshot.shift
+              ? `Based on ${snapshot.shift.name} (${formatMinutes(snapshot.shift.durationMinutes)})`
+              : config.source === "organization"
               ? `${config.policyName} · ${config.organizationName}`
               : "Personal daily allowance"}
           </p>
@@ -215,7 +276,7 @@ export default async function BreaksPage({
             View active break
           </Link>
         </Card>
-      ) : remainingMinutes <= 0 ? (
+      ) : !snapshot.shift ? null : remainingMinutes <= 0 ? (
         <Card variant="filled" padding="lg" className="flex items-start gap-3">
           <CalendarClock className="mt-0.5 size-5 text-primary" aria-hidden="true" />
           <div>
@@ -329,7 +390,15 @@ export default async function BreaksPage({
             <p className="mb-3 text-sm font-semibold text-on-surface">
               Add a break slot
             </p>
-            <SlotForm defaultTime={suggestedTime} defaultDuration={15} />
+            {snapshot.shift ? (
+              <SlotForm defaultTime={suggestedTime} defaultDuration={15} />
+            ) : (
+              <p className="text-sm text-on-surface-variant">
+                {shiftSetup.shiftType === "FIXED"
+                  ? "Set your fixed shift hours in profile, then add break slots inside them."
+                  : "Choose today's shift first, then add break slots inside its hours."}
+              </p>
+            )}
           </div>
         </Card>
 
@@ -340,7 +409,9 @@ export default async function BreaksPage({
             <p className="text-xs leading-5 text-on-surface-variant">
               {config.source === "organization"
                 ? `Set by ${config.organizationName} through the ${config.policyName} policy. Company values are read-only for employees.`
-                : "You are tracking breaks personally. Company policies apply if you join an organization."}
+                : "You are tracking breaks personally. Company policies apply if you join an organization."}{" "}
+              Today&apos;s usage is counted inside your selected shift and capped
+              by its duration.
             </p>
             <Link
               href="/profile"

@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/current-user";
+import { parseFlexibleShiftsJson, TIME_PATTERN } from "@/lib/shifts";
 
 export type ProfileActionState = {
   error: string | null;
@@ -183,35 +184,106 @@ export async function updatePersonalBreakSettingsAction(
         .int()
         .min(0, "Warning threshold cannot be negative.")
         .max(60, "Keep the warning threshold under 60 minutes."),
+      shiftType: z.enum(["FIXED", "FLEXIBLE"], {
+        message: "Choose a shift type.",
+      }),
+      fixedStartTime: z.string().trim().default(""),
+      fixedEndTime: z.string().trim().default(""),
+      flexibleShifts: z.string().default("[]"),
+    })
+    .superRefine((data, ctx) => {
+      if (data.shiftType === "FIXED") {
+        if (
+          !TIME_PATTERN.test(data.fixedStartTime) ||
+          !TIME_PATTERN.test(data.fixedEndTime)
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: "Pick valid from and to times for your fixed shift.",
+            path: ["fixedStartTime"],
+          });
+        } else if (data.fixedStartTime === data.fixedEndTime) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message:
+              "The from and to times for your fixed shift cannot be the same.",
+            path: ["fixedEndTime"],
+          });
+        }
+      } else {
+        const parsedShifts = parseFlexibleShiftsJson(data.flexibleShifts);
+        if (parsedShifts.error) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: parsedShifts.error,
+            path: ["flexibleShifts"],
+          });
+        }
+      }
     })
     .safeParse({
       dailyAllowanceMinutes: formData.get("dailyAllowanceMinutes"),
       warningThresholdMinutes: formData.get("warningThresholdMinutes"),
+      shiftType: formData.get("shiftType") ?? "FLEXIBLE",
+      fixedStartTime: formData.get("fixedStartTime") ?? "",
+      fixedEndTime: formData.get("fixedEndTime") ?? "",
+      flexibleShifts: formData.get("flexibleShifts") ?? "[]",
     });
 
   if (!parsed.success) {
     return {
-      error: parsed.error.issues[0]?.message ?? "Check the allowance values.",
+      error:
+        parsed.error.issues[0]?.message ?? "Check the allowance values.",
       message: null,
     };
   }
 
   const allowUnscheduledBreaks =
     formData.get("allowUnscheduledBreaks") === "on";
+  const flexibleShifts =
+    parsed.data.shiftType === "FLEXIBLE"
+      ? parseFlexibleShiftsJson(parsed.data.flexibleShifts).shifts
+      : [];
+  const fixedStartTime =
+    parsed.data.shiftType === "FIXED" ? parsed.data.fixedStartTime : null;
+  const fixedEndTime =
+    parsed.data.shiftType === "FIXED" ? parsed.data.fixedEndTime : null;
 
-  await db.personalBreakSettings.upsert({
-    where: { userId: user.id },
-    update: {
-      dailyAllowanceMinutes: parsed.data.dailyAllowanceMinutes,
-      warningThresholdMinutes: parsed.data.warningThresholdMinutes,
-      allowUnscheduledBreaks,
-    },
-    create: {
-      userId: user.id,
-      dailyAllowanceMinutes: parsed.data.dailyAllowanceMinutes,
-      warningThresholdMinutes: parsed.data.warningThresholdMinutes,
-      allowUnscheduledBreaks,
-    },
+  await db.$transaction(async (tx) => {
+    await tx.personalBreakSettings.upsert({
+      where: { userId: user.id },
+      update: {
+        dailyAllowanceMinutes: parsed.data.dailyAllowanceMinutes,
+        warningThresholdMinutes: parsed.data.warningThresholdMinutes,
+        allowUnscheduledBreaks,
+        shiftType: parsed.data.shiftType,
+        fixedStartTime,
+        fixedEndTime,
+      },
+      create: {
+        userId: user.id,
+        dailyAllowanceMinutes: parsed.data.dailyAllowanceMinutes,
+        warningThresholdMinutes: parsed.data.warningThresholdMinutes,
+        allowUnscheduledBreaks,
+        shiftType: parsed.data.shiftType,
+        fixedStartTime,
+        fixedEndTime,
+        timezone: user.timezone,
+      },
+    });
+
+    await tx.shift.deleteMany({ where: { userId: user.id } });
+    if (flexibleShifts.length > 0) {
+      await tx.shift.createMany({
+        data: flexibleShifts.map((shift) => ({
+          userId: user.id,
+          name: shift.name,
+          startTime: shift.startTime,
+          endTime: shift.endTime,
+          durationMinutes: shift.durationMinutes,
+        })),
+      });
+    }
   });
 
   revalidatePath("/profile");

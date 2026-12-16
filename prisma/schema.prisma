@@ -33,6 +33,11 @@ enum MembershipStatus {
   REMOVED
 }
 
+enum ShiftType {
+  FIXED
+  FLEXIBLE
+}
+
 enum InvitationStatus {
   PENDING
   ACCEPTED
@@ -153,6 +158,8 @@ model User {
 
   profile                 UserProfile?
   personalSettings        PersonalBreakSettings?
+  shifts                  Shift[]
+  dailyShiftSelections    DailyShiftSelection[]
   memberships             OrganizationMembership[]
   breakSlots              BreakSlot[]
   breakSessions           BreakSession[]
@@ -321,10 +328,48 @@ model PersonalBreakSettings {
   warningThresholdMinutes Int    @default(5)
   allowUnscheduledBreaks Boolean @default(true)
   timezone              String   @default("UTC")
+  shiftType             ShiftType @default(FLEXIBLE)
+  fixedStartTime        String?
+  fixedEndTime          String?
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Shift {
+  id              String   @id @default(cuid())
+  userId          String
+  name            String
+  startTime       String
+  endTime         String
+  durationMinutes Int
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user       User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  selections DailyShiftSelection[]
+
+  @@index([userId])
+}
+
+model DailyShiftSelection {
+  id              String   @id @default(cuid())
+  userId          String
+  dayKey          String
+  shiftId         String?
+  name            String
+  startTime       String
+  endTime         String
+  durationMinutes Int
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user  User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shift Shift? @relation(fields: [shiftId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, dayKey])
+  @@index([userId, dayKey])
 }
 
 model BreakSlot {

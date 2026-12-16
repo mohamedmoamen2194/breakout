@@ -17,12 +17,27 @@ export function formatMinutes(totalMinutes: number): string {
 export function formatClock(
   date: Date | string,
   timeZone = "UTC",
-  options: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit" },
+  options: Intl.DateTimeFormatOptions = {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  },
 ): string {
-  return new Intl.DateTimeFormat("en-GB", {
+  return new Intl.DateTimeFormat("en-US", {
     ...options,
+    hour12: options.hour12 ?? true,
     timeZone,
   }).format(new Date(date));
+}
+
+export function formatTimeLabel(time: string): string {
+  const [rawHours, rawMinutes] = time.split(":").map(Number);
+  if (!Number.isFinite(rawHours) || !Number.isFinite(rawMinutes)) return time;
+  const hours = ((rawHours % 24) + 24) % 24;
+  const minutes = Math.min(Math.max(rawMinutes, 0), 59);
+  const hour12 = hours % 12 || 12;
+  const period = hours < 12 ? "AM" : "PM";
+  return `${hour12}:${String(minutes).padStart(2, "0")} ${period}`;
 }
 
 export function formatDayLabel(date: Date | string, timeZone = "UTC"): string {
@@ -85,6 +100,130 @@ export function startOfUtcDay(date: Date = new Date()): Date {
   const copy = new Date(date);
   copy.setUTCHours(0, 0, 0, 0);
   return copy;
+}
+
+function getZonedParts(date: Date, timeZone: string) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const values: Record<string, number> = {};
+  for (const part of parts) {
+    if (part.type !== "literal") {
+      values[part.type] = Number(part.value);
+    }
+  }
+  return {
+    year: values.year,
+    month: values.month,
+    day: values.day,
+    hour: values.hour,
+    minute: values.minute,
+    second: values.second,
+  };
+}
+
+export function zonedWallTimeToUtc(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  timeZone: string,
+): Date {
+  const targetWall = Date.UTC(year, month - 1, day, hour, minute, second);
+  let utc = targetWall;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const parts = getZonedParts(new Date(utc), timeZone);
+    const zonedWall = Date.UTC(
+      parts.year,
+      parts.month - 1,
+      parts.day,
+      parts.hour,
+      parts.minute,
+      parts.second,
+    );
+    utc += targetWall - zonedWall;
+  }
+  return new Date(utc);
+}
+
+export function zonedDateTimeToUtc(
+  referenceDate: Date | string,
+  time: string,
+  timeZone: string,
+): Date {
+  const [hours, minutes] = time.split(":").map(Number);
+  const parts = getZonedParts(new Date(referenceDate), timeZone);
+  return zonedWallTimeToUtc(
+    parts.year,
+    parts.month,
+    parts.day,
+    hours ?? 0,
+    minutes ?? 0,
+    0,
+    timeZone,
+  );
+}
+
+export function getZonedDayStart(
+  date: Date | string,
+  timeZone: string,
+): Date {
+  const parts = getZonedParts(new Date(date), timeZone);
+  return zonedWallTimeToUtc(
+    parts.year,
+    parts.month,
+    parts.day,
+    0,
+    0,
+    0,
+    timeZone,
+  );
+}
+
+export function getZonedDayBounds(
+  date: Date | string,
+  timeZone: string,
+): { start: Date; end: Date } {
+  const parts = getZonedParts(new Date(date), timeZone);
+  const start = zonedWallTimeToUtc(
+    parts.year,
+    parts.month,
+    parts.day,
+    0,
+    0,
+    0,
+    timeZone,
+  );
+  const nextDay = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + 1));
+  const end = zonedWallTimeToUtc(
+    nextDay.getUTCFullYear(),
+    nextDay.getUTCMonth() + 1,
+    nextDay.getUTCDate(),
+    0,
+    0,
+    0,
+    timeZone,
+  );
+  return { start, end };
+}
+
+export function getZonedDateKey(
+  date: Date | string,
+  timeZone: string,
+): string {
+  const parts = getZonedParts(new Date(date), timeZone);
+  return `${parts.year}-${String(parts.month).padStart(2, "0")}-${String(
+    parts.day,
+  ).padStart(2, "0")}`;
 }
 
 export function addMinutes(date: Date, minutes: number): Date {

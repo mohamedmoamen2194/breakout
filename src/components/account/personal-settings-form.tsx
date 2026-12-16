@@ -4,6 +4,8 @@ import { useActionState } from "react";
 import { AlertCircle, CheckCircle2, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Label } from "@/components/ui/input";
+import { ShiftEditor } from "@/components/shifts/shift-editor";
+import type { ShiftTypeValue } from "@/lib/shifts";
 import {
   updatePersonalBreakSettingsAction,
   type ProfileActionState,
@@ -15,10 +17,18 @@ export function PersonalSettingsForm({
   dailyAllowanceMinutes,
   warningThresholdMinutes,
   allowUnscheduledBreaks,
+  shiftType,
+  fixedStartTime,
+  fixedEndTime,
+  flexibleShifts,
 }: {
   dailyAllowanceMinutes: number;
   warningThresholdMinutes: number;
   allowUnscheduledBreaks: boolean;
+  shiftType: ShiftTypeValue;
+  fixedStartTime: string | null;
+  fixedEndTime: string | null;
+  flexibleShifts: { name: string; startTime: string; endTime: string }[];
 }) {
   const [state, formAction, isPending] = useActionState(
     updatePersonalBreakSettingsAction,
@@ -59,6 +69,14 @@ export function PersonalSettingsForm({
           />
         </Field>
       </div>
+
+      <ShiftEditor
+        idPrefix="profile"
+        shiftType={shiftType}
+        fixedStartTime={fixedStartTime}
+        fixedEndTime={fixedEndTime}
+        flexibleShifts={flexibleShifts}
+      />
 
       <label className="flex items-start gap-3 rounded-xl bg-surface-container p-3">
         <input

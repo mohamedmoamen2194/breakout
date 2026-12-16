@@ -54,28 +54,32 @@ export function SlotForm({
         </Field>
         <Field>
           <Label htmlFor={`duration-${slot?.id ?? "new"}`}>Minutes</Label>
-          <Input
-            id={`duration-${slot?.id ?? "new"}`}
-            name="duration"
-            type="number"
-            min={5}
-            max={240}
-            step={5}
-            defaultValue={slot?.duration ?? defaultDuration}
-            required
-          />
+          <div className={compact ? undefined : "sm:flex sm:h-[84px] sm:items-center"}>
+            <Input
+              id={`duration-${slot?.id ?? "new"}`}
+              name="duration"
+              type="number"
+              min={5}
+              max={240}
+              step={5}
+              defaultValue={slot?.duration ?? defaultDuration}
+              required
+            />
+          </div>
         </Field>
         <Field className={compact ? "sm:col-span-2" : undefined}>
           <Label htmlFor={`note-${slot?.id ?? "new"}`}>Note (optional)</Label>
-          <Input
-            id={`note-${slot?.id ?? "new"}`}
-            name="note"
-            placeholder="Lunch crew, coffee walk…"
-            defaultValue={slot?.note ?? ""}
-            maxLength={80}
-          />
+          <div className={compact ? undefined : "sm:flex sm:h-[84px] sm:items-center"}>
+            <Input
+              id={`note-${slot?.id ?? "new"}`}
+              name="note"
+              placeholder="Lunch crew, coffee walk…"
+              defaultValue={slot?.note ?? ""}
+              maxLength={80}
+            />
+          </div>
         </Field>
-        <div className={compact ? "sm:col-span-2" : "flex items-end"}>
+        <div className={compact ? "sm:col-span-2" : "sm:mt-6 sm:flex sm:h-[84px] sm:items-center"}>
           <Button
             type="submit"
             variant={compact ? "soft" : "primary"}

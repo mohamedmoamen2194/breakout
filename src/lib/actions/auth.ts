@@ -5,6 +5,10 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { createSession, destroySession } from "@/lib/auth/session";
+import {
+  parseFlexibleShiftsJson,
+  TIME_PATTERN,
+} from "@/lib/shifts";
 
 export type AuthState = { error: string | null };
 
@@ -35,6 +39,17 @@ const registerSchema = z
     organizationId: z.string().default("none"),
     newOrganizationName: z.string().default(""),
     timezone: z.string().default("UTC"),
+    dailyAllowanceMinutes: z.coerce
+      .number()
+      .int("Enter a whole number of minutes.")
+      .min(15, "Use at least 15 minutes for your break allowance.")
+      .max(480, "Keep the daily allowance under 8 hours."),
+    shiftType: z.enum(["FIXED", "FLEXIBLE"], {
+      message: "Choose a shift type.",
+    }),
+    fixedStartTime: z.string().trim().default(""),
+    fixedEndTime: z.string().trim().default(""),
+    flexibleShifts: z.string().default("[]"),
   })
   .refine((data) => data.password === data.confirmPassword, {
     message: "Passwords do not match.",
@@ -47,6 +62,34 @@ const registerSchema = z
           code: z.ZodIssueCode.custom,
           message: "Enter an organization name.",
           path: ["newOrganizationName"],
+        });
+      }
+    }
+
+    if (data.shiftType === "FIXED") {
+      if (
+        !TIME_PATTERN.test(data.fixedStartTime) ||
+        !TIME_PATTERN.test(data.fixedEndTime)
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Pick valid from and to times for your fixed shift.",
+          path: ["fixedStartTime"],
+        });
+      } else if (data.fixedStartTime === data.fixedEndTime) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "The from and to times for your fixed shift cannot be the same.",
+          path: ["fixedEndTime"],
+        });
+      }
+    } else {
+      const parsedShifts = parseFlexibleShiftsJson(data.flexibleShifts);
+      if (parsedShifts.error) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: parsedShifts.error,
+          path: ["flexibleShifts"],
         });
       }
     }
@@ -122,9 +165,14 @@ export async function registerAction(
       email: formData.get("email"),
       password: formData.get("password"),
       confirmPassword: formData.get("confirmPassword"),
-      organizationId: formData.get("organizationId"),
-      newOrganizationName: formData.get("newOrganizationName"),
-      timezone: formData.get("timezone"),
+      organizationId: formData.get("organizationId") ?? "none",
+      newOrganizationName: formData.get("newOrganizationName") ?? "",
+      timezone: formData.get("timezone") ?? "UTC",
+      dailyAllowanceMinutes: formData.get("dailyAllowanceMinutes"),
+      shiftType: formData.get("shiftType") ?? "FLEXIBLE",
+      fixedStartTime: formData.get("fixedStartTime") ?? "",
+      fixedEndTime: formData.get("fixedEndTime") ?? "",
+      flexibleShifts: formData.get("flexibleShifts") ?? "[]",
     });
 
     if (!parsed.success) {
@@ -146,6 +194,10 @@ export async function registerAction(
     const passwordHash = await bcrypt.hash(parsed.data.password, 10);
     const accent =
       ACCENTS[parsed.data.displayName.length % ACCENTS.length] ?? ACCENTS[0];
+    const flexibleShifts =
+      parsed.data.shiftType === "FLEXIBLE"
+        ? parseFlexibleShiftsJson(parsed.data.flexibleShifts).shifts
+        : [];
 
     let organizationId: string | null = null;
     let membershipRole: "OWNER" | "ADMIN" | "MANAGER" | "EMPLOYEE" = "EMPLOYEE";
@@ -177,7 +229,32 @@ export async function registerAction(
         avatarColor: accent,
         timezone: parsed.data.timezone,
         profile: { create: {} },
-        personalSettings: { create: {} },
+        personalSettings: {
+          create: {
+            dailyAllowanceMinutes: parsed.data.dailyAllowanceMinutes,
+            shiftType: parsed.data.shiftType,
+            fixedStartTime:
+              parsed.data.shiftType === "FIXED"
+                ? parsed.data.fixedStartTime
+                : null,
+            fixedEndTime:
+              parsed.data.shiftType === "FIXED"
+                ? parsed.data.fixedEndTime
+                : null,
+            timezone: parsed.data.timezone,
+          },
+        },
+        shifts:
+          flexibleShifts.length > 0
+            ? {
+                create: flexibleShifts.map((shift) => ({
+                  name: shift.name,
+                  startTime: shift.startTime,
+                  endTime: shift.endTime,
+                  durationMinutes: shift.durationMinutes,
+                })),
+              }
+            : undefined,
         memberships:
           organizationId
             ? {

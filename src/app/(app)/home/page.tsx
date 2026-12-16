@@ -12,7 +12,12 @@ import {
 } from "lucide-react";
 import { requireUser } from "@/lib/auth/current-user";
 import { db } from "@/lib/db";
-import { getEffectiveBreakConfig, getTodaySnapshot } from "@/lib/break-service";
+import {
+  getAllowanceForShift,
+  getEffectiveBreakConfig,
+  getShiftOptions,
+  getTodaySnapshot,
+} from "@/lib/break-service";
 import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -21,6 +26,9 @@ import { SectionHeading } from "@/components/ui/section-heading";
 import { Avatar, AvatarGroup } from "@/components/ui/avatar";
 import { EmptyState } from "@/components/ui/empty-state";
 import { StartBreakButton } from "@/components/break/start-break-button";
+import { DailyShiftPicker } from "@/components/shifts/daily-shift-picker";
+import { FixedShiftSummary } from "@/components/shifts/fixed-shift-summary";
+import { getShiftElapsedMinutes } from "@/lib/shifts";
 import {
   cn,
   formatClock,
@@ -64,9 +72,10 @@ export default async function HomePage({
     notifications,
     recentSessions,
     availability,
+    shiftSetup,
   ] = await Promise.all([
       getEffectiveBreakConfig(user.id),
-      getTodaySnapshot(user.id),
+      getTodaySnapshot(user.id, timeZone),
       db.circle.findMany({
         where: {
           memberships: { some: { userId: user.id, status: "ACTIVE" } },
@@ -154,6 +163,16 @@ export default async function HomePage({
           },
         },
       }),
+      getShiftOptions(
+        user.id,
+        user.personalSettings
+          ? {
+              shiftType: user.personalSettings.shiftType,
+              fixedStartTime: user.personalSettings.fixedStartTime,
+              fixedEndTime: user.personalSettings.fixedEndTime,
+            }
+          : null,
+      ),
     ]);
 
   const sharedAvailability = availability.filter(
@@ -171,16 +190,20 @@ export default async function HomePage({
   );
   const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
 
+  const allowanceMinutes = getAllowanceForShift(
+    config.dailyAllowanceMinutes,
+    snapshot.shift,
+  );
   const remainingMinutes = Math.max(
     0,
-    config.dailyAllowanceMinutes - snapshot.usedMinutes,
+    allowanceMinutes - snapshot.usedMinutes,
   );
   const unallocatedMinutes = Math.max(
     0,
     remainingMinutes - snapshot.plannedMinutes,
   );
   const usedPercentage =
-    (snapshot.usedMinutes / Math.max(1, config.dailyAllowanceMinutes)) * 100;
+    (snapshot.usedMinutes / Math.max(1, allowanceMinutes)) * 100;
   const nextSlot = snapshot.slots[0] ?? null;
   const active = snapshot.active;
   const endingSoon = nextSlot
@@ -217,13 +240,58 @@ export default async function HomePage({
         eyebrow={formatDayLabel(now, timeZone)}
         title={`${greeting}, ${firstName}.`}
         description={
-          remainingMinutes > 0
-            ? `You have ${formatMinutes(remainingMinutes)} of break time left today, with ${formatMinutes(unallocatedMinutes)} still unplanned.`
-            : "You have used your full break allowance today. Make the rest of the day count."
+          !snapshot.shift
+            ? shiftSetup.shiftType === "FIXED"
+              ? "Set your fixed shift hours in profile so your break allowance is counted over its hours."
+              : "Choose your shift for today so your break allowance is counted over its hours."
+            : remainingMinutes > 0
+              ? `You have ${formatMinutes(remainingMinutes)} of break time left today, with ${formatMinutes(unallocatedMinutes)} still unplanned.`
+              : "You have used your full break allowance today. Make the rest of the day count."
         }
       />
 
-      <div className="grid gap-5 lg:grid-cols-[1.4fr_1fr]">
+      {shiftSetup.shiftType === "FLEXIBLE" ? (
+        <DailyShiftPicker
+          options={shiftSetup.options}
+          shiftType={shiftSetup.shiftType}
+          nowIso={now.toISOString()}
+          timeZone={timeZone}
+          selected={
+            snapshot.shift
+              ? {
+                  dayKey: snapshot.shift.dayKey,
+                  shiftId: snapshot.shift.shiftId,
+                  name: snapshot.shift.name,
+                  startTime: snapshot.shift.startTime,
+                  endTime: snapshot.shift.endTime,
+                  durationMinutes: snapshot.shift.durationMinutes,
+                  windowStart: snapshot.shift.windowStart.toISOString(),
+                  windowEnd: snapshot.shift.windowEnd.toISOString(),
+                  elapsedMinutes: getShiftElapsedMinutes(snapshot.shift, now),
+                }
+              : null
+          }
+        />
+      ) : snapshot.shift ? (
+        <FixedShiftSummary
+          shift={{
+            name: snapshot.shift.name,
+            startTime: snapshot.shift.startTime,
+            endTime: snapshot.shift.endTime,
+            durationMinutes: snapshot.shift.durationMinutes,
+            windowStart: snapshot.shift.windowStart.toISOString(),
+            windowEnd: snapshot.shift.windowEnd.toISOString(),
+          }}
+          initialElapsedMinutes={getShiftElapsedMinutes(snapshot.shift, now)}
+        />
+      ) : null}
+
+      <div
+        className={cn(
+          "grid gap-5",
+          snapshot.shift && "lg:grid-cols-[1.4fr_1fr]",
+        )}
+      >
         <Card
           padding="none"
           className="overflow-hidden border-2 border-on-background shadow-[6px_6px_0_0_var(--on-background)]"
@@ -255,7 +323,7 @@ export default async function HomePage({
               <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-on-surface-variant">
                 <span>
                   {formatMinutes(snapshot.usedMinutes)} used of{" "}
-                  {formatMinutes(config.dailyAllowanceMinutes)}
+                  {formatMinutes(allowanceMinutes)}
                 </span>
                 <span>{formatMinutes(snapshot.plannedMinutes)} planned</span>
               </div>
@@ -300,53 +368,55 @@ export default async function HomePage({
           </div>
         </Card>
 
-        <Card
-          variant="secondary"
-          padding="lg"
-          className="flex flex-col justify-between gap-5 border-2 border-on-background"
-        >
-          <div className="space-y-2">
-            <p className="label-overline font-mono text-on-secondary-container">
-              {active ? "Break in progress" : "Your next move"}
-            </p>
-            <CardTitle className="text-[24px] leading-tight text-on-secondary-container">
-              {active
-                ? "You are on a break right now."
-                : remainingMinutes > 0
-                  ? "Ready for a breather?"
-                  : "Allowance complete for today."}
-            </CardTitle>
-            <p className="text-sm leading-6 text-on-secondary-container">
-              {active
-                ? "The timer keeps running from the server-side start time, even if you close the app."
-                : remainingMinutes > 0
-                  ? nextSlot
-                    ? `Planned next: ${formatTimeRange(nextSlot.plannedStart, nextSlot.plannedDurationMinutes, timeZone)}.`
-                    : "No slots planned — start a flexible 15-minute break or plan one first."
-                  : "You can still plan tomorrow. Your history stays available for review."}
-            </p>
-          </div>
+        {snapshot.shift ? (
+          <Card
+            variant="secondary"
+            padding="lg"
+            className="flex flex-col justify-between gap-5 border-2 border-on-background"
+          >
+            <div className="space-y-2">
+              <p className="label-overline font-mono text-on-secondary-container">
+                {active ? "Break in progress" : "Your next move"}
+              </p>
+              <CardTitle className="text-[24px] leading-tight text-on-secondary-container">
+                {active
+                  ? "You are on a break right now."
+                  : remainingMinutes > 0
+                    ? "Ready for a breather?"
+                    : "Allowance complete for today."}
+              </CardTitle>
+              <p className="text-sm leading-6 text-on-secondary-container">
+                {active
+                  ? "The timer keeps running from the server-side start time, even if you close the app."
+                  : remainingMinutes > 0
+                    ? nextSlot
+                      ? `Planned next: ${formatTimeRange(nextSlot.plannedStart, nextSlot.plannedDurationMinutes, timeZone)}.`
+                      : "No slots planned — start a flexible 15-minute break or plan one first."
+                    : "You can still plan tomorrow. Your history stays available for review."}
+              </p>
+            </div>
 
-          {active ? (
-            <Link
-              href="/breaks/active"
-              className={buttonVariants({ variant: "primary", size: "lg" })}
-            >
-              <Timer aria-hidden="true" />
-              View active break
-            </Link>
-          ) : remainingMinutes > 0 ? (
-            <StartBreakButton label="Start break" />
-          ) : (
-            <Link
-              href="/breaks"
-              className={buttonVariants({ variant: "outline", size: "lg" })}
-            >
-              Open break planner
-              <ArrowRight aria-hidden="true" />
-            </Link>
-          )}
-        </Card>
+            {active ? (
+              <Link
+                href="/breaks/active"
+                className={buttonVariants({ variant: "primary", size: "lg" })}
+              >
+                <Timer aria-hidden="true" />
+                View active break
+              </Link>
+            ) : remainingMinutes > 0 ? (
+              <StartBreakButton label="Start break" />
+            ) : (
+              <Link
+                href="/breaks"
+                className={buttonVariants({ variant: "outline", size: "lg" })}
+              >
+                Open break planner
+                <ArrowRight aria-hidden="true" />
+              </Link>
+            )}
+          </Card>
+        ) : null}
       </div>
 
       <div className="grid gap-5 lg:grid-cols-[1.35fr_1fr]">

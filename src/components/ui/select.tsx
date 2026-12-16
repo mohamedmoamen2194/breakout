@@ -1,14 +1,18 @@
 "use client";
 
 import * as React from "react";
+import { createPortal } from "react-dom";
 import { ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface SelectContextValue {
+  selectId: string;
   open: boolean;
   setOpen: (open: boolean) => void;
   value: string;
   setValue: (value: string) => void;
+  labels: Record<string, string>;
+  registerLabel: (value: string, label: string) => void;
   disabled?: boolean;
   required?: boolean;
   name?: string;
@@ -50,13 +54,26 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
     },
     ref,
   ) => {
+    const selectId = React.useId();
     const [open, setOpen] = React.useState(false);
     const [value, setValue] = React.useState(defaultValue);
+    const [labels, setLabels] = React.useState<Record<string, string>>({});
     const [anchor, setAnchor] = React.useState<{
       x: number;
       y: number;
       width: number;
     } | null>(null);
+
+    const registerLabel = React.useCallback(
+      (itemValue: string, label: string) => {
+        setLabels((previous) =>
+          previous[itemValue] === label
+            ? previous
+            : { ...previous, [itemValue]: label },
+        );
+      },
+      [],
+    );
 
     const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
       if (event.key === "Escape") {
@@ -69,6 +86,11 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
 
     const handleClickOutside = React.useCallback(
       (event: MouseEvent) => {
+        const target = event.target as Element | null;
+        const content = target?.closest?.("[data-select-content]");
+        if (content?.getAttribute("data-select-content") === selectId) {
+          return;
+        }
         const refObject = ref as React.RefObject<HTMLDivElement> | null;
         if (
           refObject?.current &&
@@ -77,7 +99,7 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
           setOpen(false);
         }
       },
-      [ref],
+      [ref, selectId],
     );
 
     React.useEffect(() => {
@@ -93,10 +115,13 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
     return (
       <SelectContext.Provider
         value={{
+          selectId,
           open,
           setOpen,
           value,
           setValue,
+          labels,
+          registerLabel,
           disabled,
           required,
           name,
@@ -130,6 +155,7 @@ const SelectTrigger = React.forwardRef<HTMLButtonElement, SelectTriggerProps>(
       open,
       setOpen,
       value,
+      labels,
       disabled,
       required,
       name,
@@ -148,7 +174,7 @@ const SelectTrigger = React.forwardRef<HTMLButtonElement, SelectTriggerProps>(
         const rect = triggerRef.current.getBoundingClientRect();
         setAnchor({
           x: rect.left,
-          y: rect.bottom,
+          y: rect.bottom + 4,
           width: rect.width,
         });
       } else {
@@ -174,7 +200,7 @@ const SelectTrigger = React.forwardRef<HTMLButtonElement, SelectTriggerProps>(
           {...props}
         >
           <span className="truncate">
-            {value || "Select an option"}
+            {labels[value] || value || "Select an option"}
           </span>
           <ChevronDown
             className={cn(
@@ -206,15 +232,21 @@ interface SelectContentProps
 }
 
 const SelectContent = React.forwardRef<HTMLDivElement, SelectContentProps>(
-  ({ className, ...props }, ref) => {
-    const { open, anchor } = useSelectContext();
-    if (!open || !anchor) return null;
-    return (
+  ({ className, children, ...props }, ref) => {
+    const { selectId, open, anchor } = useSelectContext();
+    if (!open || !anchor) {
+      return <div className="hidden">{children}</div>;
+    }
+    if (typeof document === "undefined") {
+      return <div className="hidden">{children}</div>;
+    }
+    return createPortal(
       <div
         ref={ref}
         role="listbox"
+        data-select-content={selectId}
         className={cn(
-          "fixed z-[60] rounded-lg border border-outline-variant bg-surface-container-lowest shadow-lg py-1 text-sm text-on-surface outline-none focus-visible:outline-none min-w-[160px]",
+          "fixed z-[60] max-h-72 overflow-y-auto rounded-lg border border-outline-variant bg-surface-container-lowest shadow-lg py-1 text-sm text-on-surface outline-none focus-visible:outline-none min-w-[160px]",
           className,
         )}
         style={{
@@ -224,7 +256,10 @@ const SelectContent = React.forwardRef<HTMLDivElement, SelectContentProps>(
           maxWidth: 320,
         }}
         {...props}
-      />
+      >
+        {children}
+      </div>,
+      document.body,
     );
   },
 );
@@ -239,10 +274,26 @@ interface SelectItemProps
 
 const SelectItem = React.forwardRef<HTMLButtonElement, SelectItemProps>(
   ({ value, className, children, ...props }, ref) => {
-    const { setValue, setOpen, disabled, onValueChange } = useSelectContext();
+    const {
+      setValue,
+      setOpen,
+      disabled,
+      onValueChange,
+      registerLabel,
+    } = useSelectContext();
+    const itemRef = React.useRef<HTMLButtonElement>(null);
+    React.useImperativeHandle(ref, () => itemRef.current!);
+
+    React.useEffect(() => {
+      const label = itemRef.current?.textContent?.trim();
+      if (label) {
+        registerLabel(value, label);
+      }
+    }, [value, registerLabel, children]);
+
     return (
       <button
-        ref={ref}
+        ref={itemRef}
         type="button"
         role="option"
         aria-selected={false}
@@ -261,7 +312,7 @@ const SelectItem = React.forwardRef<HTMLButtonElement, SelectItemProps>(
         )}
         {...props}
       >
-        <span>{children}</span>
+        <span className="flex items-center gap-2 truncate">{children}</span>
       </button>
     );
   },

@@ -6,8 +6,13 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/current-user";
 import { destroySession } from "@/lib/auth/session";
-import { getEffectiveBreakConfig, getTodaySnapshot } from "@/lib/break-service";
-import { startOfUtcDay } from "@/lib/utils";
+import {
+  getAllowanceForShift,
+  getEffectiveBreakConfig,
+  getTodaySnapshot,
+} from "@/lib/break-service";
+import { resolveTimeInShiftWindow } from "@/lib/shifts";
+import { getZonedDayStart } from "@/lib/utils";
 import type { ChatMessage, ChatPoll, ChatUser } from "@/lib/chat-types";
 
 export type MessageActionState = {
@@ -347,7 +352,8 @@ export async function shareDayPlanAction(
     };
   }
 
-  const snapshot = await getTodaySnapshot(user.id);
+  const timeZone = user.timezone;
+  const snapshot = await getTodaySnapshot(user.id, timeZone);
   if (snapshot.slots.length === 0) {
     return {
       error: "Add a break slot before sharing your plan.",
@@ -356,7 +362,6 @@ export async function shareDayPlanAction(
     };
   }
 
-  const timeZone = user.timezone;
   const slots = snapshot.slots.map((slot) => ({
     time: new Intl.DateTimeFormat("en-GB", {
       hour: "2-digit",
@@ -425,14 +430,23 @@ export async function applySharedPlanAction(formData: FormData): Promise<void> {
   };
   if (plan.kind !== "break-plan" || !Array.isArray(plan.slots)) return;
 
+  const timeZone = user.timezone;
+  const now = new Date();
   const [config, snapshot] = await Promise.all([
     getEffectiveBreakConfig(user.id),
-    getTodaySnapshot(user.id),
+    getTodaySnapshot(user.id, timeZone),
   ]);
 
-  const dayStart = startOfUtcDay();
+  if (!snapshot.shift) {
+    redirect(`/breaks?applied=0`);
+  }
+
+  const shift = snapshot.shift;
+  const dayStart = getZonedDayStart(now, timeZone);
   let available =
-    config.dailyAllowanceMinutes - snapshot.usedMinutes - snapshot.plannedMinutes;
+    getAllowanceForShift(config.dailyAllowanceMinutes, shift) -
+    snapshot.usedMinutes -
+    snapshot.plannedMinutes;
 
   const intervals = snapshot.slots.map((slot) => {
     const start = new Date(slot.plannedStart).getTime();
@@ -455,12 +469,22 @@ export async function applySharedPlanAction(formData: FormData): Promise<void> {
     if (duration < 5 || duration > 240) continue;
     if (duration > available) continue;
 
-    const [hours, minutes] = candidate.time.split(":").map(Number);
-    const plannedStart = new Date(
-      dayStart.getTime() + (hours * 60 + minutes) * 60_000,
+    const plannedStart = resolveTimeInShiftWindow(
+      shift.dayKey,
+      shift.startTime,
+      shift.endTime,
+      candidate.time,
+      timeZone,
     );
     const start = plannedStart.getTime();
     const end = start + duration * 60_000;
+
+    if (
+      start < shift.windowStart.getTime() ||
+      end > shift.windowEnd.getTime()
+    ) {
+      continue;
+    }
 
     if (!config.allowOverlappingSlots) {
       const clash = [...intervals, ...toCreate.map((slot) => {

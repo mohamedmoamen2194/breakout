@@ -6,10 +6,15 @@ import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/current-user";
 import {
+  getAllowanceForShift,
   getEffectiveBreakConfig,
+  getTodayShift,
   getTodaySnapshot,
   minutesBetween,
 } from "@/lib/break-service";
+import { formatShiftTimeRange } from "@/lib/shifts";
+
+import { getZonedDateKey, getZonedDayBounds } from "@/lib/utils";
 
 export type BreakActionState = { error: string | null };
 
@@ -30,26 +35,46 @@ export async function startBreakAction(
 
   const [config, snapshot] = await Promise.all([
     getEffectiveBreakConfig(user.id),
-    getTodaySnapshot(user.id),
+    getTodaySnapshot(user.id, user.timezone),
   ]);
 
   if (snapshot.active) {
     redirect("/breaks/active");
   }
 
+  const now = new Date();
+
+  if (!snapshot.shift) {
+    return {
+      error: "Choose today's shift before starting a break.",
+    };
+  }
+
+  if (
+    now.getTime() < snapshot.shift.windowStart.getTime() ||
+    now.getTime() >= snapshot.shift.windowEnd.getTime()
+  ) {
+    return {
+      error: `You can start breaks during your selected shift: ${snapshot.shift.name} (${formatShiftTimeRange(snapshot.shift.startTime, snapshot.shift.endTime)}).`,
+    };
+  }
+
+  const allowanceMinutes = getAllowanceForShift(
+    config.dailyAllowanceMinutes,
+    snapshot.shift,
+  );
   const remainingMinutes = Math.max(
     0,
-    config.dailyAllowanceMinutes - snapshot.usedMinutes,
+    allowanceMinutes - snapshot.usedMinutes,
   );
 
   if (remainingMinutes <= 0) {
     return {
       error:
-        "You have used your full break allowance for today, so a new break cannot be started.",
+        "You have used your full break allowance for this shift, so a new break cannot be started.",
     };
   }
 
-  const now = new Date();
   const startableSlot = snapshot.slots.find((slot) => {
     const deltaMinutes =
       (new Date(slot.plannedStart).getTime() - now.getTime()) / 60_000;
@@ -112,11 +137,12 @@ export async function endBreakAction(
     return { error: "The break session is missing. Refresh and try again." };
   }
 
-  const [session, config] = await Promise.all([
+  const [session, config, todayShift] = await Promise.all([
     db.breakSession.findFirst({
       where: { id: sessionId, userId: user.id },
     }),
     getEffectiveBreakConfig(user.id),
+    getTodayShift(user.id, user.timezone),
   ]);
 
   if (!session) {
@@ -149,9 +175,9 @@ export async function endBreakAction(
       : []),
   ]);
 
-  const dayStart = new Date(now);
-  dayStart.setUTCHours(0, 0, 0, 0);
-  const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
+  const calendarBounds = getZonedDayBounds(now, user.timezone);
+  const dayStart = todayShift?.windowStart ?? calendarBounds.start;
+  const dayEnd = todayShift?.windowEnd ?? calendarBounds.end;
 
   const completedToday = await db.breakSession.aggregate({
     where: {
@@ -163,8 +189,12 @@ export async function endBreakAction(
   });
 
   const usedMinutes = completedToday._sum.actualDurationMinutes ?? 0;
-  const allowanceExceeded = usedMinutes > config.dailyAllowanceMinutes;
-  const dayKey = dayStart.toISOString().slice(0, 10);
+  const allowanceMinutes = getAllowanceForShift(
+    config.dailyAllowanceMinutes,
+    todayShift,
+  );
+  const allowanceExceeded = usedMinutes > allowanceMinutes;
+  const dayKey = todayShift?.dayKey ?? getZonedDateKey(now, user.timezone);
 
   const notifications: Prisma.NotificationCreateManyInput[] = [
     {
@@ -182,7 +212,7 @@ export async function endBreakAction(
       recipientId: user.id,
       type: "ALLOWANCE_EXCEEDED",
       title: "Daily break allowance exceeded",
-      body: `You have used ${usedMinutes} of ${config.dailyAllowanceMinutes} minutes today.`,
+      body: `You have used ${usedMinutes} of ${allowanceMinutes} minutes during today's shift.`,
       href: "/breaks",
       dedupeKey: `allowance-exceeded:${user.id}:${dayKey}`,
     });

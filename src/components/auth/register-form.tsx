@@ -5,17 +5,14 @@ import Link from "next/link";
 import { useActionState } from "react";
 import { AlertCircle, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  Field,
-  Input,
-  Label,
-} from "@/components/ui/input";
+import { Field, Input, Label } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
 } from "@/components/ui/select";
+import { ShiftEditor } from "@/components/shifts/shift-editor";
 import { registerAction, type AuthState, getOrganizations } from "@/lib/actions/auth";
 
 type Organization = { id: string; name: string };
@@ -82,7 +79,7 @@ export function RegisterForm() {
           </p>
           <Select name="timezone" defaultValue="UTC" required>
             <SelectTrigger className="w-full" />
-            <SelectContent className="w-full">
+            <SelectContent>
               <SelectItem value="Africa/Cairo">Egypt (Cairo)</SelectItem>
               <SelectItem value="UTC">UTC</SelectItem>
               <SelectItem value="Europe/London">London (GMT)</SelectItem>
@@ -106,8 +103,8 @@ export function RegisterForm() {
             onValueChange={setSelectedOrgId}
             required
           >
-          <SelectTrigger className="w-full" />
-            <SelectContent className="w-full">
+            <SelectTrigger className="w-full" />
+            <SelectContent>
               <SelectItem value="none" className="text-on-surface-variant">
                 None — personal breaks only
               </SelectItem>
@@ -141,6 +138,44 @@ export function RegisterForm() {
             </Field>
           )}
         </Field>
+
+        <div className="space-y-4 rounded-xl border border-outline-variant bg-surface-container-low p-4">
+          <div className="space-y-1">
+            <p className="text-sm font-semibold text-on-surface">Break setup</p>
+            <p className="text-xs leading-5 text-on-surface-variant">
+              Set your daily break allowance and how your shifts work.
+            </p>
+          </div>
+
+          <Field>
+            <Label htmlFor="dailyAllowanceMinutes">
+              Daily break allowance (minutes)
+            </Label>
+            <Input
+              id="dailyAllowanceMinutes"
+              name="dailyAllowanceMinutes"
+              type="number"
+              min={15}
+              max={480}
+              step={1}
+              defaultValue={60}
+              required
+            />
+            <p className="text-xs text-on-surface-variant">
+              Between 15 minutes and 8 hours per workday.
+            </p>
+          </Field>
+
+          <ShiftEditor
+            idPrefix="register"
+            shiftType="FLEXIBLE"
+            fixedStartTime="09:00"
+            fixedEndTime="17:00"
+            flexibleShifts={[
+              { name: "Shift 1", startTime: "09:00", endTime: "17:00" },
+            ]}
+          />
+        </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <Field>

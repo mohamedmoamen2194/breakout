@@ -5,10 +5,15 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/current-user";
 import {
+  getAllowanceForShift,
   getEffectiveBreakConfig,
   getTodaySnapshot,
 } from "@/lib/break-service";
-import { startOfUtcDay } from "@/lib/utils";
+import {
+  formatShiftTimeRange,
+  resolveTimeInShiftWindow,
+} from "@/lib/shifts";
+import { getZonedDayStart } from "@/lib/utils";
 
 export type SlotActionState = {
   error: string | null;
@@ -48,16 +53,41 @@ export async function saveSlotAction(
   }
 
   const { id, time, duration, note } = parsed.data;
-  const [hours, minutes] = time.split(":").map(Number);
-  const dayStart = startOfUtcDay();
-  const plannedStart = new Date(
-    dayStart.getTime() + (hours * 60 + minutes) * 60_000,
-  );
+  const timeZone = user.timezone;
+  const now = new Date();
 
   const [config, snapshot] = await Promise.all([
     getEffectiveBreakConfig(user.id),
-    getTodaySnapshot(user.id),
+    getTodaySnapshot(user.id, timeZone),
   ]);
+
+  if (!snapshot.shift) {
+    return {
+      error: "Choose today's shift before adding break slots.",
+      savedAt: null,
+    };
+  }
+
+  const shift = snapshot.shift;
+  const dayStart = getZonedDayStart(now, timeZone);
+  const plannedStart = resolveTimeInShiftWindow(
+    shift.dayKey,
+    shift.startTime,
+    shift.endTime,
+    time,
+    timeZone,
+  );
+  const plannedEnd = plannedStart.getTime() + duration * 60_000;
+
+  if (
+    plannedStart.getTime() < shift.windowStart.getTime() ||
+    plannedEnd > shift.windowEnd.getTime()
+  ) {
+    return {
+      error: `Break slots must fit inside ${shift.name} (${formatShiftTimeRange(shift.startTime, shift.endTime)}).`,
+      savedAt: null,
+    };
+  }
 
   const otherSlots = snapshot.slots.filter(
     (slot) => slot.status === "PLANNED" && slot.id !== id,
@@ -67,8 +97,12 @@ export async function saveSlotAction(
     (total, slot) => total + slot.plannedDurationMinutes,
     0,
   );
+  const allowanceMinutes = getAllowanceForShift(
+    config.dailyAllowanceMinutes,
+    shift,
+  );
   const availableMinutes =
-    config.dailyAllowanceMinutes - snapshot.usedMinutes - plannedMinutes;
+    allowanceMinutes - snapshot.usedMinutes - plannedMinutes;
 
   if (duration > availableMinutes) {
     return {
@@ -81,13 +115,10 @@ export async function saveSlotAction(
   }
 
   if (!config.allowOverlappingSlots) {
-    const newStart = plannedStart.getTime();
-    const newEnd = newStart + duration * 60_000;
-
     const overlap = otherSlots.find((slot) => {
       const slotStart = new Date(slot.plannedStart).getTime();
       const slotEnd = slotStart + slot.plannedDurationMinutes * 60_000;
-      return newStart < slotEnd && slotStart < newEnd;
+      return plannedStart.getTime() < slotEnd && slotStart < plannedEnd;
     });
 
     if (overlap) {

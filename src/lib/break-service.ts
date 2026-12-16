@@ -2,7 +2,13 @@ import "server-only";
 import { cache } from "react";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/current-user";
-import { addMinutes, startOfUtcDay } from "@/lib/utils";
+import { getZonedDateKey, getZonedDayBounds } from "@/lib/utils";
+import {
+  FIXED_SHIFT_NAME,
+  getShiftWindow,
+  shiftDurationMinutes,
+  type ShiftTypeValue,
+} from "@/lib/shifts";
 
 export type EffectiveBreakConfig = {
   dailyAllowanceMinutes: number;
@@ -78,6 +84,25 @@ export const getEffectiveBreakConfig = cache(
   },
 );
 
+export type TodayShift = {
+  dayKey: string;
+  shiftId: string | null;
+  name: string;
+  startTime: string;
+  endTime: string;
+  durationMinutes: number;
+  windowStart: Date;
+  windowEnd: Date;
+};
+
+export type ShiftOption = {
+  value: string;
+  name: string;
+  startTime: string;
+  endTime: string;
+  durationMinutes: number;
+};
+
 export const getActiveSession = cache(async (userId: string) => {
   return db.breakSession.findFirst({
     where: { userId, status: "RUNNING", endedAt: null },
@@ -85,17 +110,191 @@ export const getActiveSession = cache(async (userId: string) => {
   });
 });
 
-export const getTodaySnapshot = cache(
-  async (userId: string, now: Date = new Date()) => {
-    const dayStart = startOfUtcDay(now);
-    const dayEnd = addMinutes(dayStart, 24 * 60);
+export const getTodayShift = cache(
+  async (
+    userId: string,
+    timeZone = "UTC",
+    now: Date = new Date(),
+  ): Promise<TodayShift | null> => {
+    let dayKey = getZonedDateKey(now, timeZone);
+    const settings = await db.personalBreakSettings.findUnique({
+      where: { userId },
+    });
 
-    const [slots, sessions] = await Promise.all([
+    if (settings?.shiftType === "FIXED") {
+      const startTime = settings.fixedStartTime ?? "";
+      const endTime = settings.fixedEndTime ?? "";
+      const fixedDuration = shiftDurationMinutes(startTime, endTime);
+      if (fixedDuration > 0) {
+        const todayKey = getZonedDateKey(now, timeZone);
+        let fixedDayKey = todayKey;
+        let window = getShiftWindow(
+          fixedDayKey,
+          startTime,
+          endTime,
+          timeZone,
+        );
+
+        if (now.getTime() < window.start.getTime()) {
+          const [year, month, day] = todayKey.split("-").map(Number);
+          const previous = new Date(Date.UTC(year, month - 1, day - 1));
+          const previousKey = `${previous.getUTCFullYear()}-${String(
+            previous.getUTCMonth() + 1,
+          ).padStart(2, "0")}-${String(previous.getUTCDate()).padStart(2, "0")}`;
+          const previousWindow = getShiftWindow(
+            previousKey,
+            startTime,
+            endTime,
+            timeZone,
+          );
+          if (
+            now.getTime() >= previousWindow.start.getTime() &&
+            now.getTime() < previousWindow.end.getTime()
+          ) {
+            fixedDayKey = previousKey;
+            window = previousWindow;
+          }
+        }
+
+        return {
+          dayKey: fixedDayKey,
+          shiftId: null,
+          name: FIXED_SHIFT_NAME,
+          startTime,
+          endTime,
+          durationMinutes: fixedDuration,
+          windowStart: window.start,
+          windowEnd: window.end,
+        };
+      }
+    }
+
+    let selection = await db.dailyShiftSelection.findUnique({
+      where: { userId_dayKey: { userId, dayKey } },
+    });
+
+    if (!selection) {
+      const [year, month, day] = dayKey.split("-").map(Number);
+      const previous = new Date(Date.UTC(year, month - 1, day - 1));
+      const previousKey = `${previous.getUTCFullYear()}-${String(
+        previous.getUTCMonth() + 1,
+      ).padStart(2, "0")}-${String(previous.getUTCDate()).padStart(2, "0")}`;
+      const previousSelection = await db.dailyShiftSelection.findUnique({
+        where: { userId_dayKey: { userId, dayKey: previousKey } },
+      });
+      if (previousSelection) {
+        const previousWindow = getShiftWindow(
+          previousKey,
+          previousSelection.startTime,
+          previousSelection.endTime,
+          timeZone,
+        );
+        if (
+          now.getTime() >= previousWindow.start.getTime() &&
+          now.getTime() < previousWindow.end.getTime()
+        ) {
+          selection = previousSelection;
+          dayKey = previousKey;
+        }
+      }
+    }
+
+    if (!selection) return null;
+
+    const durationMinutes =
+      shiftDurationMinutes(selection.startTime, selection.endTime) ||
+      selection.durationMinutes;
+    const { start, end } = getShiftWindow(
+      dayKey,
+      selection.startTime,
+      selection.endTime,
+      timeZone,
+    );
+
+    return {
+      dayKey,
+      shiftId: selection.shiftId,
+      name: selection.name,
+      startTime: selection.startTime,
+      endTime: selection.endTime,
+      durationMinutes,
+      windowStart: start,
+      windowEnd: end,
+    };
+  },
+);
+
+export async function getShiftOptions(
+  userId: string,
+  settings: {
+    shiftType: ShiftTypeValue;
+    fixedStartTime: string | null;
+    fixedEndTime: string | null;
+  } | null,
+): Promise<{ shiftType: ShiftTypeValue; options: ShiftOption[] }> {
+  const shiftType = settings?.shiftType ?? "FLEXIBLE";
+
+  if (shiftType === "FIXED") {
+    const startTime = settings?.fixedStartTime ?? "";
+    const endTime = settings?.fixedEndTime ?? "";
+    const durationMinutes = shiftDurationMinutes(startTime, endTime);
+    return {
+      shiftType,
+      options:
+        durationMinutes > 0
+          ? [
+              {
+                value: "fixed",
+                name: FIXED_SHIFT_NAME,
+                startTime,
+                endTime,
+                durationMinutes,
+              },
+            ]
+          : [],
+    };
+  }
+
+  const shifts = await db.shift.findMany({
+    where: { userId },
+    orderBy: { createdAt: "asc" },
+  });
+
+  return {
+    shiftType,
+    options: shifts.map((shift) => ({
+      value: shift.id,
+      name: shift.name,
+      startTime: shift.startTime,
+      endTime: shift.endTime,
+      durationMinutes:
+        shiftDurationMinutes(shift.startTime, shift.endTime) ||
+        shift.durationMinutes,
+    })),
+  };
+}
+
+export function getAllowanceForShift(
+  configuredAllowanceMinutes: number,
+  shift: { durationMinutes: number } | null | undefined,
+): number {
+  if (!shift || shift.durationMinutes <= 0) return configuredAllowanceMinutes;
+  return Math.min(configuredAllowanceMinutes, shift.durationMinutes);
+}
+
+export const getTodaySnapshot = cache(
+  async (userId: string, timeZone = "UTC", now: Date = new Date()) => {
+    const calendarBounds = getZonedDayBounds(now, timeZone);
+    const shift = await getTodayShift(userId, timeZone, now);
+    const dayStart = shift?.windowStart ?? calendarBounds.start;
+    const dayEnd = shift?.windowEnd ?? calendarBounds.end;
+
+    const [slots, sessions, activeSession] = await Promise.all([
       db.breakSlot.findMany({
         where: {
           userId,
           status: "PLANNED",
-          day: { gte: dayStart, lt: dayEnd },
+          plannedStart: { gte: dayStart, lt: dayEnd },
         },
         orderBy: { plannedStart: "asc" },
       }),
@@ -106,13 +305,19 @@ export const getTodaySnapshot = cache(
         },
         orderBy: { startedAt: "desc" },
       }),
+      db.breakSession.findFirst({
+        where: { userId, status: "RUNNING", endedAt: null },
+        orderBy: { startedAt: "desc" },
+      }),
     ]);
 
     const completed = sessions.filter(
       (session) => session.status === "COMPLETED",
     );
     const active =
-      sessions.find((session) => session.status === "RUNNING") ?? null;
+      activeSession ??
+      sessions.find((session) => session.status === "RUNNING") ??
+      null;
 
     const usedMinutes = completed.reduce(
       (total, session) => total + (session.actualDurationMinutes ?? 0),
@@ -126,6 +331,8 @@ export const getTodaySnapshot = cache(
     return {
       dayStart,
       dayEnd,
+      dayKey: getZonedDateKey(now, timeZone),
+      shift,
       slots,
       sessions,
       active,

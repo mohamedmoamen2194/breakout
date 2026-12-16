@@ -38,7 +38,8 @@ export default async function ProfilePage() {
   const user = await requireUser();
   const membership = user.memberships[0] ?? null;
 
-  const [config, departmentLink, preferences, availability] = await Promise.all([
+  const [config, departmentLink, preferences, availability, shifts] =
+    await Promise.all([
     getEffectiveBreakConfig(user.id),
     db.employeeDepartment.findFirst({
       where: { userId: user.id },
@@ -51,6 +52,10 @@ export default async function ProfilePage() {
         OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
       },
       orderBy: { updatedAt: "desc" },
+    }),
+    db.shift.findMany({
+      where: { userId: user.id },
+      orderBy: { createdAt: "asc" },
     }),
   ]);
 
@@ -252,6 +257,18 @@ export default async function ProfilePage() {
                   user.personalSettings?.allowUnscheduledBreaks ??
                   config.allowUnscheduledBreaks
                 }
+                shiftType={
+                  user.personalSettings?.shiftType ?? "FLEXIBLE"
+                }
+                fixedStartTime={
+                  user.personalSettings?.fixedStartTime ?? null
+                }
+                fixedEndTime={user.personalSettings?.fixedEndTime ?? null}
+                flexibleShifts={shifts.map((shift) => ({
+                  name: shift.name,
+                  startTime: shift.startTime,
+                  endTime: shift.endTime,
+                }))}
               />
             ) : (
               <p className="flex items-start gap-1.5 text-xs text-on-surface-variant">

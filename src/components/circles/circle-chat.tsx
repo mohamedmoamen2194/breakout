@@ -22,6 +22,7 @@ import {
   formatClock,
   formatMinutes,
   formatRelativeTime,
+  formatTimeLabel,
 } from "@/lib/utils";
 import {
   applySharedPlanAction,
@@ -442,7 +443,8 @@ export function CircleChat({
                         className="flex items-center justify-between gap-2 rounded-lg bg-surface-container px-2.5 py-1.5 text-xs"
                       >
                         <span className="font-mono font-semibold text-on-surface">
-                          {slot.time} · {formatMinutes(slot.duration)}
+                          {formatTimeLabel(slot.time)} ·{" "}
+                          {formatMinutes(slot.duration)}
                         </span>
                         {slot.note ? (
                           <span className="truncate text-on-surface-variant">
