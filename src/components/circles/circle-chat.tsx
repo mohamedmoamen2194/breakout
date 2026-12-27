@@ -17,8 +17,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Avatar } from "@/components/ui/avatar";
 import { DoubleTabCard } from "@/components/ui/double-tab-card";
+import { SaveSharedPlanButton } from "@/components/break/save-plan-button";
 import {
   cn,
+  formatCircleMessagePreview,
   formatClock,
   formatMinutes,
   formatRelativeTime,
@@ -455,32 +457,51 @@ export function CircleChat({
                     ))}
                   </ul>
 
-                  {!mine ? (
-                    <form action={applySharedPlanAction} className="mt-2.5">
-                      <input type="hidden" name="circleId" value={circleId} />
-                      <input
-                        type="hidden"
-                        name="messageId"
-                        value={message.id}
-                      />
-                      <Button
-                        type="submit"
-                        size="sm"
-                        variant="primary-container"
-                        className="w-full"
-                      >
-                        <Check aria-hidden="true" />
-                        Apply this plan
-                      </Button>
-                    </form>
-                  ) : (
-                    <p className="mt-2 text-[11px] text-on-surface-variant">
-                      Shared with the circle. Others can apply it with one tap.
-                    </p>
-                  )}
+                  <div className="mt-2.5 space-y-2">
+                    {!mine ? (
+                      <form action={applySharedPlanAction}>
+                        <input
+                          type="hidden"
+                          name="circleId"
+                          value={circleId}
+                        />
+                        <input
+                          type="hidden"
+                          name="messageId"
+                          value={message.id}
+                        />
+                        <Button
+                          type="submit"
+                          size="sm"
+                          variant="primary-container"
+                          className="w-full"
+                        >
+                          <Check aria-hidden="true" />
+                          Apply this plan
+                        </Button>
+                      </form>
+                    ) : (
+                      <p className="text-[11px] text-on-surface-variant">
+                        Shared with the circle. Others can apply it with one
+                        tap.
+                      </p>
+                    )}
+                    <SaveSharedPlanButton
+                      circleId={circleId}
+                      messageId={message.id}
+                    />
+                  </div>
                 </DoubleTabCard>
               );
             }
+
+            const displayBody =
+              message.type === "TEXT"
+                ? message.body
+                : formatCircleMessagePreview({
+                    type: message.type,
+                    body: message.body,
+                  });
 
             const reactionCounts = message.reactions.reduce<
               Record<string, number>
@@ -526,7 +547,7 @@ export function CircleChat({
                       </Badge>
                     ) : null}
                     <p className="whitespace-pre-wrap break-words">
-                      {message.body}
+                      {displayBody}
                     </p>
                     {Object.keys(reactionCounts).length > 0 ? (
                       <div

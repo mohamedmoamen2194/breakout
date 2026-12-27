@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import {
-  ArrowRight,
   Bell,
   CalendarClock,
   CheckCircle2,
@@ -26,9 +25,19 @@ import { SectionHeading } from "@/components/ui/section-heading";
 import { Avatar, AvatarGroup } from "@/components/ui/avatar";
 import { EmptyState } from "@/components/ui/empty-state";
 import { StartBreakButton } from "@/components/break/start-break-button";
+import { SaveCurrentPlanButton } from "@/components/break/save-plan-button";
+import {
+  LiveAllowanceCard,
+  LiveAllowanceDescription,
+} from "@/components/break/live-allowance";
 import { DailyShiftPicker } from "@/components/shifts/daily-shift-picker";
 import { FixedShiftSummary } from "@/components/shifts/fixed-shift-summary";
 import { getShiftElapsedMinutes } from "@/lib/shifts";
+import {
+  dayKeyToZonedDate,
+  getShiftScheduleForUser,
+  resolveShiftDayKey,
+} from "@/lib/shift-day";
 import {
   cn,
   formatClock,
@@ -36,7 +45,13 @@ import {
   formatMinutes,
   formatRelativeTime,
   formatTimeRange,
+  getCircleCardPreview,
 } from "@/lib/utils";
+import {
+  getPlanSlotStatus,
+  planSlotStatusLabel,
+  planSlotStatusVariant,
+} from "@/lib/plan-status";
 
 export const metadata: Metadata = { title: "Home" };
 
@@ -73,6 +88,7 @@ export default async function HomePage({
     recentSessions,
     availability,
     shiftSetup,
+    shiftSchedule,
   ] = await Promise.all([
       getEffectiveBreakConfig(user.id),
       getTodaySnapshot(user.id, timeZone),
@@ -98,6 +114,19 @@ export default async function HomePage({
             orderBy: { createdAt: "desc" },
             take: 1,
             include: { sender: { select: { displayName: true } } },
+          },
+          polls: {
+            orderBy: { createdAt: "desc" },
+            take: 1,
+            include: { createdBy: { select: { displayName: true } } },
+          },
+          orderSummaries: {
+            orderBy: { updatedAt: "desc" },
+            take: 1,
+            select: {
+              updatedAt: true,
+              items: { select: { quantity: true } },
+            },
           },
         },
         orderBy: { updatedAt: "desc" },
@@ -173,6 +202,7 @@ export default async function HomePage({
             }
           : null,
       ),
+      getShiftScheduleForUser(user.id, user.personalSettings),
     ]);
 
   const sharedAvailability = availability.filter(
@@ -198,17 +228,20 @@ export default async function HomePage({
     0,
     allowanceMinutes - snapshot.usedMinutes,
   );
-  const unallocatedMinutes = Math.max(
-    0,
-    remainingMinutes - snapshot.plannedMinutes,
-  );
-  const usedPercentage =
-    (snapshot.usedMinutes / Math.max(1, allowanceMinutes)) * 100;
   const nextSlot = snapshot.slots[0] ?? null;
   const active = snapshot.active;
-  const endingSoon = nextSlot
-    ? (new Date(nextSlot.plannedStart).getTime() - now.getTime()) / 60_000
-    : null;
+  const activeStartedAt = active ? active.startedAt.toISOString() : null;
+  const activeSlotId = active?.breakSlotId ?? null;
+  const serverNow = now.toISOString();
+  const sessionBySlotId = new Map<
+    string,
+    (typeof snapshot.sessions)[number]
+  >();
+  for (const session of snapshot.sessions) {
+    if (session.breakSlotId && !sessionBySlotId.has(session.breakSlotId)) {
+      sessionBySlotId.set(session.breakSlotId, session);
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -230,23 +263,31 @@ export default async function HomePage({
           <span>
             Break saved — {params.ended} minutes recorded.
             {params.exceeded
-              ? " You have gone over your daily allowance. Tomorrow is a fresh start."
+              ? " You have gone over your daily allowance. Extra time counts toward your cycle exceeding."
               : " Your allowance and history are up to date."}
           </span>
         </div>
       ) : null}
 
       <PageHeader
-        eyebrow={formatDayLabel(now, timeZone)}
+        eyebrow={formatDayLabel(snapshot.shift?.windowStart ?? now, timeZone)}
         title={`${greeting}, ${firstName}.`}
         description={
-          !snapshot.shift
-            ? shiftSetup.shiftType === "FIXED"
-              ? "Set your fixed shift hours in profile so your break allowance is counted over its hours."
-              : "Choose your shift for today so your break allowance is counted over its hours."
-            : remainingMinutes > 0
-              ? `You have ${formatMinutes(remainingMinutes)} of break time left today, with ${formatMinutes(unallocatedMinutes)} still unplanned.`
-              : "You have used your full break allowance today. Make the rest of the day count."
+          !snapshot.shift ? (
+            shiftSetup.shiftType === "FIXED" ? (
+              "Set your fixed shift hours in profile so your break allowance is counted over its hours."
+            ) : (
+              "Choose your shift for today so your break allowance is counted over its hours."
+            )
+          ) : (
+            <LiveAllowanceDescription
+              allowanceMinutes={allowanceMinutes}
+              completedUsedMinutes={snapshot.usedMinutes}
+              plannedMinutes={snapshot.plannedMinutes}
+              activeStartedAt={activeStartedAt}
+              serverNow={serverNow}
+            />
+          )
         }
       />
 
@@ -292,81 +333,18 @@ export default async function HomePage({
           snapshot.shift && "lg:grid-cols-[1.4fr_1fr]",
         )}
       >
-        <Card
-          padding="none"
-          className="overflow-hidden border-2 border-on-background shadow-[6px_6px_0_0_var(--on-background)]"
-        >
-          <div className="grid sm:grid-cols-[1.35fr_0.65fr]">
-            <div className="p-6 sm:p-8">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <p className="label-overline font-mono text-primary">
-                  Today&apos;s allowance
-                </p>
-                <Badge variant="outline" size="md" className="shrink-0">
-                  {config.source === "organization" ? "Company policy" : "Personal"}
-                </Badge>
-              </div>
-
-              <p className="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1 font-mono text-[64px] font-bold leading-none tracking-[-0.05em] font-tabular text-on-surface sm:text-[76px]">
-                {remainingMinutes}
-                <span className="text-sm font-semibold uppercase tracking-[0.12em] text-on-surface-variant">
-                  min left
-                </span>
-              </p>
-
-              <div className="mt-6 h-3 w-full overflow-hidden bg-surface-container-high">
-                <div
-                  className="h-full bg-primary transition-[width] duration-500"
-                  style={{ width: `${Math.min(100, usedPercentage)}%` }}
-                />
-              </div>
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-on-surface-variant">
-                <span>
-                  {formatMinutes(snapshot.usedMinutes)} used of{" "}
-                  {formatMinutes(allowanceMinutes)}
-                </span>
-                <span>{formatMinutes(snapshot.plannedMinutes)} planned</span>
-              </div>
-            </div>
-
-            <div className="flex flex-col justify-between gap-5 border-t border-outline-variant bg-surface-container-low p-6 sm:border-l sm:border-t-0">
-              <dl className="space-y-3">
-                <div className="flex items-baseline justify-between gap-3 border-b border-outline-variant pb-2">
-                  <dt className="text-xs text-on-surface-variant">Unplanned</dt>
-                  <dd className="font-mono text-sm font-semibold text-on-surface">
-                    {formatMinutes(unallocatedMinutes)}
-                  </dd>
-                </div>
-                <div className="flex items-baseline justify-between gap-3 border-b border-outline-variant pb-2">
-                  <dt className="text-xs text-on-surface-variant">Break slots</dt>
-                  <dd className="font-mono text-sm font-semibold text-on-surface">
-                    {snapshot.slots.length}
-                  </dd>
-                </div>
-                <div className="flex items-baseline justify-between gap-3">
-                  <dt className="text-xs text-on-surface-variant">Warning at</dt>
-                  <dd className="font-mono text-sm font-semibold text-on-surface">
-                    {config.warningThresholdMinutes} min
-                  </dd>
-                </div>
-              </dl>
-
-              <div className="space-y-1 border-t border-outline-variant pt-3">
-                <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-on-surface-variant">
-                  {config.source === "organization" ? "Policy" : "Workspace"}
-                </p>
-                <p className="text-sm font-semibold text-on-surface">
-                  {config.policyName ?? config.organizationName ?? "Personal tracking"}
-                </p>
-                {config.organizationName && config.policyName ? (
-                  <p className="text-xs text-on-surface-variant">
-                    {config.organizationName}
-                  </p>
-                ) : null}
-              </div>
-            </div>
-          </div>
-        </Card>
+        <LiveAllowanceCard
+          allowanceMinutes={allowanceMinutes}
+          completedUsedMinutes={snapshot.usedMinutes}
+          plannedMinutes={snapshot.plannedMinutes}
+          slotCount={snapshot.planSlots.length}
+          warningThresholdMinutes={config.warningThresholdMinutes}
+          activeStartedAt={activeStartedAt}
+          serverNow={serverNow}
+          configSource={config.source}
+          policyName={config.policyName}
+          organizationName={config.organizationName}
+        />
 
         {snapshot.shift ? (
           <Card
@@ -383,7 +361,7 @@ export default async function HomePage({
                   ? "You are on a break right now."
                   : remainingMinutes > 0
                     ? "Ready for a breather?"
-                    : "Allowance complete for today."}
+                    : "Daily allowance reached."}
               </CardTitle>
               <p className="text-sm leading-6 text-on-secondary-container">
                 {active
@@ -391,8 +369,8 @@ export default async function HomePage({
                   : remainingMinutes > 0
                     ? nextSlot
                       ? `Planned next: ${formatTimeRange(nextSlot.plannedStart, nextSlot.plannedDurationMinutes, timeZone)}.`
-                      : "No slots planned — start a flexible 15-minute break or plan one first."
-                    : "You can still plan tomorrow. Your history stays available for review."}
+                      : "No planned slots left — start a flexible timer or plan one first."
+                    : "You can still take a break normally. Any time beyond your allowance counts toward your cycle exceeding."}
               </p>
             </div>
 
@@ -404,16 +382,8 @@ export default async function HomePage({
                 <Timer aria-hidden="true" />
                 View active break
               </Link>
-            ) : remainingMinutes > 0 ? (
-              <StartBreakButton label="Start break" />
             ) : (
-              <Link
-                href="/breaks"
-                className={buttonVariants({ variant: "outline", size: "lg" })}
-              >
-                Open break planner
-                <ArrowRight aria-hidden="true" />
-              </Link>
+              <StartBreakButton label="Start break" />
             )}
           </Card>
         ) : null}
@@ -422,18 +392,21 @@ export default async function HomePage({
       <div className="grid gap-5 lg:grid-cols-[1.35fr_1fr]">
         <Card padding="lg" className="space-y-4">
           <SectionHeading
-            title="Upcoming breaks"
+            title="Break plan"
             action={
-              <Link
-                href="/breaks"
-                className="text-xs font-semibold text-primary hover:underline"
-              >
-                Plan breaks
-              </Link>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <SaveCurrentPlanButton slotCount={snapshot.slots.length} />
+                <Link
+                  href="/breaks"
+                  className="text-xs font-semibold text-primary hover:underline"
+                >
+                  Plan breaks
+                </Link>
+              </div>
             }
           />
 
-          {snapshot.slots.length === 0 ? (
+          {snapshot.planSlots.length === 0 ? (
             <EmptyState
               icon={<CalendarClock />}
               title="No breaks planned yet"
@@ -449,35 +422,39 @@ export default async function HomePage({
             />
           ) : (
             <ul className="divide-y divide-outline-variant/60">
-              {snapshot.slots.map((slot) => (
-                <li key={slot.id} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
-                  <span className="flex size-11 shrink-0 flex-col items-center justify-center rounded-xl bg-surface-container-high">
-                    <Coffee className="size-4 text-primary" aria-hidden="true" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-on-surface">
-                      {formatTimeRange(slot.plannedStart, slot.plannedDurationMinutes, timeZone)}
-                    </p>
-                    <p className="truncate text-xs text-on-surface-variant">
-                      {slot.note ?? `${slot.plannedDurationMinutes} minute break`}
-                    </p>
-                  </div>
-                  {slot.id === nextSlot?.id && endingSoon !== null ? (
-                    <Badge
-                      variant={endingSoon <= 10 ? "warning" : "secondary"}
-                      size="md"
-                    >
-                      {endingSoon <= 0
-                        ? "Now"
-                        : `in ${Math.max(1, Math.round(endingSoon))}m`}
+              {snapshot.planSlots.map((slot) => {
+                const status = getPlanSlotStatus(slot, activeSlotId, now);
+                const session = sessionBySlotId.get(slot.id);
+                const actualMinutes =
+                  session?.status === "COMPLETED"
+                    ? (session.actualDurationMinutes ?? 0)
+                    : null;
+                const subLabel =
+                  status === "ended"
+                    ? actualMinutes !== null
+                      ? `${formatMinutes(actualMinutes)} taken${slot.note ? ` · ${slot.note}` : ""}`
+                      : "Covered by previous break"
+                    : (slot.note ?? `${slot.plannedDurationMinutes} minute break`);
+
+                return (
+                  <li key={slot.id} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
+                    <span className="flex size-11 shrink-0 flex-col items-center justify-center rounded-xl bg-surface-container-high">
+                      <Coffee className="size-4 text-primary" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-on-surface">
+                        {formatTimeRange(slot.plannedStart, slot.plannedDurationMinutes, timeZone)}
+                      </p>
+                      <p className="truncate text-xs text-on-surface-variant">
+                        {subLabel}
+                      </p>
+                    </div>
+                    <Badge variant={planSlotStatusVariant[status]} size="md">
+                      {planSlotStatusLabel[status]}
                     </Badge>
-                  ) : (
-                    <Badge variant="neutral" size="md">
-                      {formatMinutes(slot.plannedDurationMinutes)}
-                    </Badge>
-                  )}
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </Card>
@@ -563,7 +540,7 @@ export default async function HomePage({
           ) : (
             <ul className="space-y-3">
               {circles.map((circle) => {
-                const lastMessage = circle.messages[0];
+                const preview = getCircleCardPreview(circle);
                 return (
                   <li key={circle.id}>
                     <Link
@@ -587,9 +564,7 @@ export default async function HomePage({
                           </Badge>
                         </div>
                         <p className="truncate text-xs text-on-surface-variant">
-                          {lastMessage
-                            ? `${lastMessage.sender.displayName}: ${lastMessage.body}`
-                            : "No messages yet"}
+                          {preview ?? "No messages yet"}
                         </p>
                       </div>
                       <AvatarGroup
@@ -645,7 +620,8 @@ export default async function HomePage({
                       )}
                     >
                       {notification.type.startsWith("BREAK") ||
-                      notification.type === "ALLOWANCE_EXCEEDED" ? (
+                      notification.type === "ALLOWANCE_EXCEEDED" ||
+                      notification.type === "GROUP_BREAK" ? (
                         <Timer className="size-4" aria-hidden="true" />
                       ) : (
                         <Users className="size-4" aria-hidden="true" />
@@ -717,7 +693,17 @@ export default async function HomePage({
                 className="rounded-xl border border-outline-variant bg-surface-container-low p-3"
               >
                 <p className="text-xs font-semibold text-on-surface-variant">
-                  {formatDayLabel(session.startedAt, timeZone)}
+                  {formatDayLabel(
+                    dayKeyToZonedDate(
+                      resolveShiftDayKey(
+                        session.startedAt,
+                        timeZone,
+                        shiftSchedule,
+                      ),
+                      timeZone,
+                    ),
+                    timeZone,
+                  )}
                 </p>
                 <p className="mt-1 font-display text-lg font-semibold text-on-surface">
                   {formatMinutes(session.actualDurationMinutes ?? 0)}

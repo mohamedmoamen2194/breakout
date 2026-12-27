@@ -1,13 +1,16 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/current-user";
+import { notifyCircleMembers } from "@/lib/notification-service";
 
 export type OrderItemDto = {
   id: string;
   label: string;
   quantity: number;
+  unitPriceCents: number | null;
   addedBy: {
     displayName: string;
     avatarColor: string | null;
@@ -19,6 +22,12 @@ export type OrderActionState = {
   error: string | null;
   addedAt: number | null;
   item: OrderItemDto | null;
+  summaryId: string | null;
+};
+
+export type CompleteOrderActionState = {
+  error: string | null;
+  orderedAt: number | null;
 };
 
 const itemUserSelect = {
@@ -34,6 +43,34 @@ async function requireMembership(userId: string, circleId: string) {
   return membership && membership.status === "ACTIVE" ? membership : null;
 }
 
+function parsePriceCents(raw: string): {
+  cents: number | null;
+  error: string | null;
+} {
+  const text = raw.trim();
+  if (!text) return { cents: null, error: null };
+  const amount = Number(text.replace(",", "."));
+  if (!Number.isFinite(amount) || amount < 0) {
+    return { cents: null, error: "Enter a valid price." };
+  }
+  const cents = Math.round(amount * 100);
+  if (cents > 100_000_000) {
+    return { cents: null, error: "Price is too large." };
+  }
+  return { cents, error: null };
+}
+
+function orderTotalCents(
+  items: Array<{ quantity: number; unitPriceCents: number | null }>,
+  deliveryFeeCents: number | null,
+) {
+  const subtotal = items.reduce(
+    (total, item) => total + (item.unitPriceCents ?? 0) * item.quantity,
+    0,
+  );
+  return subtotal + (deliveryFeeCents ?? 0);
+}
+
 const addItemSchema = z.object({
   circleId: z.string().min(1),
   label: z
@@ -41,6 +78,7 @@ const addItemSchema = z.object({
     .trim()
     .min(1, "Type an item to add.")
     .max(80, "Keep items under 80 characters."),
+  price: z.string().max(20, "Price is too long."),
 });
 
 export async function addOrderItemAction(
@@ -48,9 +86,11 @@ export async function addOrderItemAction(
   formData: FormData,
 ): Promise<OrderActionState> {
   const user = await requireUser();
+  const rawPrice = formData.get("price");
   const parsed = addItemSchema.safeParse({
     circleId: formData.get("circleId"),
     label: formData.get("label"),
+    price: typeof rawPrice === "string" ? rawPrice : "",
   });
 
   if (!parsed.success) {
@@ -58,6 +98,17 @@ export async function addOrderItemAction(
       error: parsed.error.issues[0]?.message ?? "Check the item.",
       addedAt: null,
       item: null,
+      summaryId: null,
+    };
+  }
+
+  const price = parsePriceCents(parsed.data.price);
+  if (price.error) {
+    return {
+      error: price.error,
+      addedAt: null,
+      item: null,
+      summaryId: null,
     };
   }
 
@@ -74,6 +125,7 @@ export async function addOrderItemAction(
       error: "You are not a member of this circle.",
       addedAt: null,
       item: null,
+      summaryId: null,
     };
   }
 
@@ -97,7 +149,10 @@ export async function addOrderItemAction(
   const saved = existing
     ? await db.groupOrderItem.update({
         where: { id: existing.id },
-        data: { quantity: { increment: 1 } },
+        data: {
+          quantity: { increment: 1 },
+          ...(price.cents !== null ? { unitPriceCents: price.cents } : {}),
+        },
         include: { user: { select: itemUserSelect } },
       })
     : await db.groupOrderItem.create({
@@ -106,9 +161,25 @@ export async function addOrderItemAction(
           userId: user.id,
           label: parsed.data.label,
           quantity: 1,
+          unitPriceCents: price.cents,
         },
         include: { user: { select: itemUserSelect } },
       });
+
+  await notifyCircleMembers({
+    circleId: parsed.data.circleId,
+    actorId: user.id,
+    type: "GROUP_ORDER_SUMMARY",
+    eventKey: `order:${summary.id}:${saved.id}:${Date.now()}`,
+    build: (circleName) => ({
+      title: `Order updated in ${circleName}`,
+      body: `${user.displayName} added ${saved.label}${saved.quantity > 1 ? ` ×${saved.quantity}` : ""}`,
+      href: `/circles/${parsed.data.circleId}`,
+    }),
+  });
+
+  revalidatePath(`/circles/${parsed.data.circleId}`);
+  revalidatePath("/activity");
 
   return {
     error: null,
@@ -117,7 +188,118 @@ export async function addOrderItemAction(
       id: saved.id,
       label: saved.label,
       quantity: saved.quantity,
+      unitPriceCents: saved.unitPriceCents,
       addedBy: saved.user,
     },
+    summaryId: summary.id,
   };
+}
+
+export async function updateOrderDeliveryFeeAction(
+  formData: FormData,
+): Promise<void> {
+  const user = await requireUser();
+  const circleId = formData.get("circleId");
+  const summaryId = formData.get("summaryId");
+  const rawFee = formData.get("deliveryFee");
+
+  if (typeof circleId !== "string" || typeof summaryId !== "string") return;
+
+  const membership = await requireMembership(user.id, circleId);
+  if (!membership) return;
+
+  const summary = await db.groupOrderSummary.findFirst({
+    where: { id: summaryId, circleId, status: "DRAFT" },
+  });
+  if (!summary) return;
+
+  const fee = parsePriceCents(typeof rawFee === "string" ? rawFee : "");
+  if (fee.error) return;
+
+  await db.groupOrderSummary.update({
+    where: { id: summary.id },
+    data: { deliveryFeeCents: fee.cents },
+  });
+
+  revalidatePath(`/circles/${circleId}`);
+}
+
+export async function completeOrderAction(
+  _previous: CompleteOrderActionState,
+  formData: FormData,
+): Promise<CompleteOrderActionState> {
+  const user = await requireUser();
+  const circleId = formData.get("circleId");
+  const summaryId = formData.get("summaryId");
+  const rawDeliveryFee = formData.get("deliveryFee");
+
+  if (typeof circleId !== "string" || typeof summaryId !== "string") {
+    return { error: "Invalid order.", orderedAt: null };
+  }
+
+  const deliveryFee =
+    typeof rawDeliveryFee === "string"
+      ? parsePriceCents(rawDeliveryFee)
+      : null;
+  if (deliveryFee?.error) {
+    return { error: deliveryFee.error, orderedAt: null };
+  }
+
+  const membership = await requireMembership(user.id, circleId);
+  if (!membership) {
+    return { error: "You are not a member of this circle.", orderedAt: null };
+  }
+
+  const summary = await db.groupOrderSummary.findFirst({
+    where: { id: summaryId, circleId },
+    include: {
+      items: { select: { quantity: true, unitPriceCents: true } },
+    },
+  });
+
+  if (!summary) {
+    return { error: "Order not found.", orderedAt: null };
+  }
+
+  if (summary.status === "CONFIRMED") {
+    return { error: null, orderedAt: Date.now() };
+  }
+
+  if (summary.items.length === 0) {
+    return {
+      error: "Add at least one item before completing the order.",
+      orderedAt: null,
+    };
+  }
+
+  const deliveryFeeCents =
+    deliveryFee !== null ? deliveryFee.cents : summary.deliveryFeeCents;
+
+  await db.groupOrderSummary.update({
+    where: { id: summary.id },
+    data: {
+      status: "CONFIRMED",
+      deliveryFeeCents,
+      estimatedTotalCents: orderTotalCents(summary.items, deliveryFeeCents),
+    },
+  });
+
+  await notifyCircleMembers({
+    circleId,
+    actorId: user.id,
+    type: "GROUP_ORDER_SUMMARY",
+    eventKey: `order-complete:${summary.id}`,
+    build: (circleName) => ({
+      title: `Order completed in ${circleName}`,
+      body: `${user.displayName} marked the order as ordered.`,
+      href: `/circles/${circleId}`,
+    }),
+  });
+
+  revalidatePath(`/circles/${circleId}`);
+  revalidatePath("/circles");
+  revalidatePath("/home");
+  revalidatePath("/activity");
+
+  return { error: null, orderedAt: Date.now() };
 }

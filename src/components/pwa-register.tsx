@@ -9,9 +9,14 @@ export function PwaRegister() {
 
     const register = () => {
       navigator.serviceWorker.register("/sw.js").catch(() => {
-        // Registration failures must never break the app.
+        return;
       });
     };
+
+    if (document.readyState === "complete") {
+      register();
+      return;
+    }
 
     window.addEventListener("load", register);
     return () => window.removeEventListener("load", register);

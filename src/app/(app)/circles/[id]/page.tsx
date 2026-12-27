@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
   ArrowLeft,
+  ChevronDown,
   Mail,
   Utensils,
   Users,
@@ -20,6 +21,11 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Avatar, AvatarGroup } from "@/components/ui/avatar";
 import { SectionHeading } from "@/components/ui/section-heading";
 import { CircleChat } from "@/components/circles/circle-chat";
+import {
+  EditableCircleName,
+  KickMemberButton,
+  LeaveCircleButton,
+} from "@/components/circles/circle-management";
 import { OrderCard } from "@/components/circles/order-card";
 import type { ChatEntry } from "@/lib/chat-types";
 import { formatMoney } from "@/lib/utils";
@@ -138,7 +144,7 @@ export default async function CircleDetailPage({
       include: { suggestedBy: { select: { displayName: true } } },
     }),
     db.groupOrderSummary.findMany({
-      where: { circleId: circleBase.id, status: "DRAFT" },
+      where: { circleId: circleBase.id },
       orderBy: { updatedAt: "desc" },
       take: 1,
       include: {
@@ -308,11 +314,12 @@ export default async function CircleDetailPage({
     }
   }
 
-  const orderDraft = circle.orderSummaries[0] ?? null;
-  const orderItems = (orderDraft?.items ?? []).map((item) => ({
+  const order = circle.orderSummaries[0] ?? null;
+  const orderItems = (order?.items ?? []).map((item) => ({
     id: item.id,
     label: item.label,
     quantity: item.quantity,
+    unitPriceCents: item.unitPriceCents,
     addedBy: item.user,
   }));
 
@@ -320,7 +327,13 @@ export default async function CircleDetailPage({
     <div className="space-y-6">
       <PageHeader
         eyebrow={circle.type === "COMPANY" ? "Company circle" : "Community"}
-        title={circle.name}
+        title={
+          isOwner ? (
+            <EditableCircleName circleId={circle.id} name={circle.name} />
+          ) : (
+            circle.name
+          )
+        }
         description={
           circle.description ??
           "A shared space for breaks, food ideas, and keeping in touch."
@@ -360,38 +373,59 @@ export default async function CircleDetailPage({
       </div>
 
       {isOwner && orgMembers.length > 0 && (
-        <Card padding="lg" className="space-y-4">
-          <form action={inviteCircleMembersAction} className="space-y-3">
-            <input type="hidden" name="circleId" value={circle.id} />
-            <SectionHeading title="Invite members" />
-            <p className="text-xs text-on-surface-variant">
-              Select people from your organization to invite to this circle.
-            </p>
-            <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-4">
-              {orgMembers.map((member) => (
-                <label key={member.id} className="flex flex-col items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    name="userIds"
-                    value={member.id}
-                    className="rounded border-outline-variant bg-surface-container-lowest text-primary"
-                  />
-                  <Avatar
-                    name={member.displayName}
-                    src={member.avatarUrl}
-                    color={member.avatarColor}
-                    size="xs"
-                    className="shrink-0"
-                  />
-                  <span className="text-xs truncate text-on-surface">{member.displayName}</span>
-                </label>
-              ))}
-            </div>
-            <Button type="submit">
-              <Mail className="mr-2 size-4" aria-hidden="true" />
-              Send invitations
-            </Button>
-          </form>
+        <Card padding="none">
+          <details className="group">
+            <summary className="flex cursor-pointer list-none items-center gap-3 p-5 [&::-webkit-details-marker]:hidden">
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-surface-container-high text-primary">
+                <Mail className="size-4" aria-hidden="true" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="font-display text-base font-semibold text-on-surface">
+                  Invite members
+                </p>
+                <p className="text-xs text-on-surface-variant">
+                  Select people from your organization to invite to this circle.
+                </p>
+              </div>
+              <Badge variant="neutral" size="md">
+                {orgMembers.length}
+              </Badge>
+              <ChevronDown
+                className="size-4 shrink-0 text-on-surface-variant transition-transform group-open:rotate-180"
+                aria-hidden="true"
+              />
+            </summary>
+            <form
+              action={inviteCircleMembersAction}
+              className="space-y-3 border-t border-outline-variant p-5"
+            >
+              <input type="hidden" name="circleId" value={circle.id} />
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+                {orgMembers.map((member) => (
+                  <label key={member.id} className="flex flex-col items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      name="userIds"
+                      value={member.id}
+                      className="rounded border-outline-variant bg-surface-container-lowest text-primary"
+                    />
+                    <Avatar
+                      name={member.displayName}
+                      src={member.avatarUrl}
+                      color={member.avatarColor}
+                      size="xs"
+                      className="shrink-0"
+                    />
+                    <span className="text-xs truncate text-on-surface">{member.displayName}</span>
+                  </label>
+                ))}
+              </div>
+              <Button type="submit">
+                <Mail className="mr-2 size-4" aria-hidden="true" />
+                Send invitations
+              </Button>
+            </form>
+          </details>
         </Card>
       )}
 
@@ -453,59 +487,20 @@ export default async function CircleDetailPage({
 
       <div className="flex flex-col gap-5 lg:grid lg:grid-cols-[1.5fr_1fr] lg:items-start">
         <div className="contents lg:block lg:space-y-5">
-        <CircleChat
-          circleId={circle.id}
-          me={{
-            id: user.id,
-            displayName: user.displayName,
-            avatarColor: user.avatarColor,
-            avatarUrl: user.avatarUrl,
-          }}
-          timeZone={timeZone}
-          initialEntries={initialEntries}
-          className="order-1"
-        />
+          <CircleChat
+            circleId={circle.id}
+            me={{
+              id: user.id,
+              displayName: user.displayName,
+              avatarColor: user.avatarColor,
+              avatarUrl: user.avatarUrl,
+            }}
+            timeZone={timeZone}
+            initialEntries={initialEntries}
+            className="order-1"
+          />
 
-        <OrderCard
-          circleId={circle.id}
-          items={orderItems}
-          className="order-2"
-        />
-
-        {circle.foodSuggestions.length > 0 ? (
-          <Card padding="lg" className="order-4 space-y-3">
-            <SectionHeading
-              title="Food ideas"
-              action={<Utensils className="size-4 text-on-surface-variant" />}
-            />
-            <ul className="space-y-2">
-              {circle.foodSuggestions.map((suggestion) => (
-                <li
-                  key={suggestion.id}
-                  className="flex items-center justify-between gap-3 rounded-lg bg-surface-container-low px-3 py-2"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-on-surface">
-                      {suggestion.name}
-                    </p>
-                    <p className="truncate text-[11px] text-on-surface-variant">
-                      Suggested by {suggestion.suggestedBy.displayName}
-                    </p>
-                  </div>
-                  {suggestion.priceCents ? (
-                    <span className="text-xs font-semibold text-on-surface-variant">
-                      {formatMoney(suggestion.priceCents, suggestion.currency ?? "USD")}
-                    </span>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          </Card>
-        ) : null}
-        </div>
-
-        <div className="contents lg:block lg:space-y-5">
-          <Card padding="lg" className="order-5 space-y-3">
+          <Card padding="lg" className="order-3 space-y-3">
             <SectionHeading
               title="Members"
               action={
@@ -514,50 +509,121 @@ export default async function CircleDetailPage({
                 </span>
               }
             />
-            <ul className="space-y-3">
+            <ul className="grid grid-cols-2 gap-3 sm:flex sm:flex-wrap">
               {circle.memberships.map((membership) => {
                 const shared = availabilityByUser.get(membership.userId);
                 return (
                   <li
                     key={membership.id}
-                    className="flex items-center gap-3"
+                    className="flex min-w-0 flex-col gap-2 rounded-lg border border-outline-variant/60 px-3 py-2 sm:flex-row sm:flex-1 sm:items-center sm:gap-3 sm:basis-[220px]"
                   >
-                    <Avatar
-                      name={membership.user.displayName}
-                      color={membership.user.avatarColor}
-                      src={membership.user.avatarUrl}
-                      size="sm"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-semibold text-on-surface">
-                        {membership.user.displayName}
-                        {membership.userId === user.id ? " (you)" : ""}
-                      </p>
-                      <p className="truncate text-xs text-on-surface-variant">
-                        {shared?.note ??
-                          membership.user.jobTitle ??
-                          (membership.role === "OWNER"
-                            ? "Circle owner"
-                            : "Member")}
-                      </p>
-                    </div>
-                    {shared ? (
-                      <Badge
-                        variant={availabilityTone[shared.status]}
+                    <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+                      <Avatar
+                        name={membership.user.displayName}
+                        color={membership.user.avatarColor}
+                        src={membership.user.avatarUrl}
                         size="sm"
-                      >
-                        {availabilityLabel[shared.status]}
-                      </Badge>
-                    ) : (
-                      <Badge variant="outline" size="sm">
-                        Private
-                      </Badge>
-                    )}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-semibold text-on-surface">
+                          {membership.user.displayName}
+                          {membership.userId === user.id ? " (you)" : ""}
+                        </p>
+                        <p className="truncate text-xs text-on-surface-variant">
+                          {shared?.note ??
+                            membership.user.jobTitle ??
+                            (membership.role === "OWNER"
+                              ? "Circle owner"
+                              : "Member")}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 sm:ml-auto">
+                      {shared ? (
+                        <Badge
+                          variant={availabilityTone[shared.status]}
+                          size="sm"
+                        >
+                          {availabilityLabel[shared.status]}
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" size="sm">
+                          Private
+                        </Badge>
+                      )}
+                      {isOwner && membership.userId !== user.id ? (
+                        <KickMemberButton
+                          membershipId={membership.id}
+                          memberName={membership.user.displayName}
+                          circleName={circle.name}
+                        />
+                      ) : null}
+                    </div>
                   </li>
                 );
               })}
             </ul>
+            <div className="flex flex-wrap items-center gap-3 border-t border-outline-variant/60 pt-3">
+              {isOwner ? (
+                <p className="min-w-0 flex-1 text-xs leading-5 text-on-surface-variant">
+                  {circle.memberships.length > 1
+                    ? "If you leave, ownership passes to the earliest-joined remaining member."
+                    : "You are the only member. Leaving will delete this circle."}
+                </p>
+              ) : null}
+              <div className="ml-auto">
+                <LeaveCircleButton
+                  circleId={circle.id}
+                  circleName={circle.name}
+                  isOwner={isOwner}
+                  memberCount={circle.memberships.length}
+                />
+              </div>
+            </div>
           </Card>
+
+          {circle.foodSuggestions.length > 0 ? (
+            <Card padding="lg" className="order-4 space-y-3">
+              <SectionHeading
+                title="Food ideas"
+                action={<Utensils className="size-4 text-on-surface-variant" />}
+              />
+              <ul className="space-y-2">
+                {circle.foodSuggestions.map((suggestion) => (
+                  <li
+                    key={suggestion.id}
+                    className="flex items-center justify-between gap-3 rounded-lg bg-surface-container-low px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-on-surface">
+                        {suggestion.name}
+                      </p>
+                      <p className="truncate text-[11px] text-on-surface-variant">
+                        Suggested by {suggestion.suggestedBy.displayName}
+                      </p>
+                    </div>
+                    {suggestion.priceCents ? (
+                      <span className="text-xs font-semibold text-on-surface-variant">
+                        {formatMoney(suggestion.priceCents, suggestion.currency ?? "USD")}
+                      </span>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          ) : null}
+        </div>
+
+        <div className="contents lg:block lg:space-y-5">
+          <OrderCard
+            circleId={circle.id}
+            summaryId={order?.id ?? null}
+            status={order?.status ?? "DRAFT"}
+            deliveryFeeCents={order?.deliveryFeeCents ?? null}
+            currency={order?.currency ?? "USD"}
+            items={orderItems}
+            className="order-2"
+          />
         </div>
       </div>
     </div>

@@ -23,6 +23,7 @@ import { ProfileForm } from "@/components/account/profile-form";
 import { AvailabilityForm } from "@/components/account/availability-form";
 import { NotificationPreferencesForm } from "@/components/account/notification-preferences-form";
 import { PersonalSettingsForm } from "@/components/account/personal-settings-form";
+import { CycleSettingsForm } from "@/components/account/cycle-settings-form";
 import { formatClock } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Profile" };
@@ -280,6 +281,17 @@ export default async function ProfilePage() {
           </Card>
 
           <Card padding="lg" className="order-6 space-y-4">
+            <SectionHeading title="Break cycle" />
+            <p className="text-xs leading-5 text-on-surface-variant">
+              Choose when your monthly break cycle starts. Cycle exceeding only
+              counts time above each day&apos;s allowance.
+            </p>
+            <CycleSettingsForm
+              cycleStartDay={user.personalSettings?.cycleStartDay ?? 1}
+            />
+          </Card>
+
+          <Card padding="lg" className="order-8 space-y-4">
             <SectionHeading title="Notifications" />
             <NotificationPreferencesForm preferences={preferenceMap} />
           </Card>

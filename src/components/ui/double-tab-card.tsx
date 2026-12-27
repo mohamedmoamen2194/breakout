@@ -43,7 +43,7 @@ export function DoubleTabCard({
       </div>
       <div
         className={cn(
-          "-mt-px rounded-xl rounded-tl-none border border-outline-variant bg-surface-container-lowest p-3",
+          "-mt-px rounded-b-xl border border-outline-variant bg-surface-container-lowest p-3",
           bodyClassName,
         )}
       >

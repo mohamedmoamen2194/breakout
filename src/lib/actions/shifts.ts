@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
 import { requireUserLite } from "@/lib/auth/current-user";
+import { getTodayShift } from "@/lib/break-service";
 import { getZonedDateKey } from "@/lib/utils";
 import {
   FIXED_SHIFT_NAME,
@@ -18,7 +19,9 @@ export type DailyShiftActionState = {
 
 export async function clearDailyShiftAction(): Promise<void> {
   const user = await requireUserLite();
-  const dayKey = getZonedDateKey(new Date(), user.timezone);
+  const todayShift = await getTodayShift(user.id, user.timezone);
+  const dayKey =
+    todayShift?.dayKey ?? getZonedDateKey(new Date(), user.timezone);
 
   await db.dailyShiftSelection.deleteMany({
     where: { userId: user.id, dayKey },

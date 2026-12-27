@@ -4,6 +4,11 @@ import { ArrowLeft, History } from "lucide-react";
 import { requireUser } from "@/lib/auth/current-user";
 import { db } from "@/lib/db";
 import {
+  dayKeyToZonedDate,
+  getShiftScheduleForUser,
+  resolveShiftDayKey,
+} from "@/lib/shift-day";
+import {
   formatClock,
   formatDayLabel,
   formatMinutes,
@@ -21,11 +26,14 @@ export default async function BreakHistoryPage() {
   const user = await requireUser();
   const timeZone = user.timezone;
 
-  const sessions = await db.breakSession.findMany({
-    where: { userId: user.id, status: "COMPLETED" },
-    orderBy: { startedAt: "desc" },
-    take: 60,
-  });
+  const [sessions, shiftSchedule] = await Promise.all([
+    db.breakSession.findMany({
+      where: { userId: user.id, status: "COMPLETED" },
+      orderBy: { startedAt: "desc" },
+      take: 60,
+    }),
+    getShiftScheduleForUser(user.id, user.personalSettings),
+  ]);
 
   const totalMinutes = sessions.reduce(
     (total, session) => total + (session.actualDurationMinutes ?? 0),
@@ -34,7 +42,11 @@ export default async function BreakHistoryPage() {
 
   const groups = new Map<string, typeof sessions>();
   for (const session of sessions) {
-    const key = new Date(session.startedAt).toISOString().slice(0, 10);
+    const key = resolveShiftDayKey(
+      session.startedAt,
+      timeZone,
+      shiftSchedule,
+    );
     const list = groups.get(key) ?? [];
     list.push(session);
     groups.set(key, list);
@@ -102,7 +114,10 @@ export default async function BreakHistoryPage() {
               <section key={dayKey} className="space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <h2 className="font-display text-base font-semibold text-on-surface">
-                    {formatDayLabel(daySessions[0].startedAt, timeZone)}
+                    {formatDayLabel(
+                      dayKeyToZonedDate(dayKey, timeZone),
+                      timeZone,
+                    )}
                   </h2>
                   <Badge variant="neutral" size="md">
                     {formatMinutes(dayTotal)}

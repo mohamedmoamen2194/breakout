@@ -29,7 +29,11 @@ import {
 export const metadata: Metadata = { title: "Activity" };
 
 function notificationIcon(type: string) {
-  if (type.startsWith("BREAK") || type === "ALLOWANCE_EXCEEDED") {
+  if (
+    type.startsWith("BREAK") ||
+    type === "ALLOWANCE_EXCEEDED" ||
+    type === "GROUP_BREAK"
+  ) {
     return <Timer className="size-4" aria-hidden="true" />;
   }
   if (type === "CIRCLE_MESSAGE") {

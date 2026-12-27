@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { ArrowRight, TimerReset } from "lucide-react";
-import { formatCountdown } from "@/lib/break-timing";
+import { formatClockDuration, formatCountdown } from "@/lib/break-timing";
 import { useBreakTimer } from "@/components/break/use-break-timer";
 import { cn } from "@/lib/utils";
 
@@ -48,8 +48,9 @@ function ActiveBreakBannerInner({
     serverNow,
   );
 
-  const stateLabel =
-    timing.state === "overtime"
+  const stateLabel = timing.isOpenEnded
+    ? "On break"
+    : timing.state === "overtime"
       ? "Overtime"
       : timing.state === "warning"
         ? "Ending soon"
@@ -83,10 +84,16 @@ function ActiveBreakBannerInner({
           </span>
         </span>
         <span className="font-mono text-xl font-semibold font-tabular leading-tight">
-          {formatCountdown(timing.remainingSeconds)}
+          {timing.isOpenEnded
+            ? formatClockDuration(timing.elapsedSeconds)
+            : formatCountdown(timing.remainingSeconds)}
         </span>
         <span className="ml-2 text-xs opacity-90">
-          {timing.state === "overtime" ? "over plan" : "left"}
+          {timing.isOpenEnded
+            ? "elapsed"
+            : timing.state === "overtime"
+              ? "over plan"
+              : "left"}
         </span>
       </span>
       <span className="flex items-center gap-1 text-xs font-semibold transition-opacity">

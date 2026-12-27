@@ -4,12 +4,28 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { getSession } from "@/lib/auth/session";
 
-const bodySchema = z.object({
-  itemId: z.string().min(1),
-  delta: z.number().int().refine((value) => value === 1 || value === -1, {
-    message: "delta must be 1 or -1",
-  }),
-});
+const bodySchema = z
+  .object({
+    itemId: z.string().min(1),
+    delta: z
+      .number()
+      .int()
+      .refine((value) => value === 1 || value === -1, {
+        message: "delta must be 1 or -1",
+      })
+      .optional(),
+    unitPriceCents: z
+      .number()
+      .int()
+      .min(0)
+      .max(100_000_000)
+      .nullable()
+      .optional(),
+  })
+  .refine(
+    (value) => value.delta !== undefined || value.unitPriceCents !== undefined,
+    { message: "delta or unitPriceCents is required" },
+  );
 
 async function loadMemberItem(itemId: string, userId: string) {
   const item = await db.groupOrderItem.findUnique({
@@ -18,6 +34,7 @@ async function loadMemberItem(itemId: string, userId: string) {
       id: true,
       summary: {
         select: {
+          status: true,
           circle: {
             select: {
               memberships: {
@@ -31,7 +48,13 @@ async function loadMemberItem(itemId: string, userId: string) {
     },
   });
 
-  if (!item || item.summary.circle.memberships.length === 0) return null;
+  if (
+    !item ||
+    item.summary.circle.memberships.length === 0 ||
+    item.summary.status !== "DRAFT"
+  ) {
+    return null;
+  }
   return item;
 }
 
@@ -49,6 +72,17 @@ export async function PATCH(request: Request) {
   const item = await loadMemberItem(parsed.data.itemId, session.userId);
   if (!item) {
     return NextResponse.json({ error: "not found" }, { status: 404 });
+  }
+
+  if (parsed.data.unitPriceCents !== undefined) {
+    await db.groupOrderItem.update({
+      where: { id: item.id },
+      data: { unitPriceCents: parsed.data.unitPriceCents },
+    });
+  }
+
+  if (parsed.data.delta === undefined) {
+    return NextResponse.json({ ok: true });
   }
 
   if (parsed.data.delta > 0) {

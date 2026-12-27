@@ -1,4 +1,4 @@
-const VERSION = "breakroom-v1";
+const VERSION = "breakroom-v2";
 const STATIC_CACHE = `${VERSION}-static`;
 const PRECACHE = ["/offline", "/Icon.svg", "/icons/icon-192.png"];
 
@@ -23,6 +23,42 @@ self.addEventListener("activate", (event) => {
         ),
       )
       .then(() => self.clients.claim()),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+
+  const data = event.notification.data || {};
+  const href =
+    typeof data.href === "string" && data.href.startsWith("/")
+      ? data.href
+      : "/";
+
+  event.waitUntil(
+    (async () => {
+      const windowClients = await clients.matchAll({
+        type: "window",
+        includeUncontrolled: true,
+      });
+
+      for (const client of windowClients) {
+        if (new URL(client.url).origin !== self.location.origin) continue;
+        const focused = "focus" in client ? await client.focus() : client;
+        if (focused && "navigate" in focused) {
+          try {
+            await focused.navigate(href);
+          } catch {
+            return;
+          }
+        }
+        return;
+      }
+
+      if (clients.openWindow) {
+        await clients.openWindow(href);
+      }
+    })(),
   );
 });
 

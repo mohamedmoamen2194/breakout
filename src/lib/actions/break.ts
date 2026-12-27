@@ -59,27 +59,7 @@ export async function startBreakAction(
     };
   }
 
-  const allowanceMinutes = getAllowanceForShift(
-    config.dailyAllowanceMinutes,
-    snapshot.shift,
-  );
-  const remainingMinutes = Math.max(
-    0,
-    allowanceMinutes - snapshot.usedMinutes,
-  );
-
-  if (remainingMinutes <= 0) {
-    return {
-      error:
-        "You have used your full break allowance for this shift, so a new break cannot be started.",
-    };
-  }
-
-  const startableSlot = snapshot.slots.find((slot) => {
-    const deltaMinutes =
-      (new Date(slot.plannedStart).getTime() - now.getTime()) / 60_000;
-    return deltaMinutes >= -10 && deltaMinutes <= 15;
-  });
+  const startableSlot = snapshot.slots[0] ?? null;
 
   if (!startableSlot && !config.allowUnscheduledBreaks) {
     return {
@@ -89,7 +69,7 @@ export async function startBreakAction(
   }
 
   const plannedDurationMinutes =
-    startableSlot?.plannedDurationMinutes ?? Math.min(15, remainingMinutes);
+    startableSlot?.plannedDurationMinutes ?? null;
 
   const sessionData = {
     userId: user.id,
@@ -156,6 +136,54 @@ export async function endBreakAction(
   const now = new Date();
   const actualDurationMinutes = minutesBetween(session.startedAt, now);
 
+  const calendarBounds = getZonedDayBounds(now, user.timezone);
+  const dayStart = todayShift?.windowStart ?? calendarBounds.start;
+  const dayEnd = todayShift?.windowEnd ?? calendarBounds.end;
+
+  const overflowBase =
+    session.breakSlotId && session.plannedDurationMinutes
+      ? Math.max(0, actualDurationMinutes - session.plannedDurationMinutes)
+      : 0;
+  const overflowMinutes =
+    overflowBase > 0 ? Math.ceil(overflowBase / 5) * 5 : 0;
+
+  const nextSlots =
+    session.breakSlotId && overflowMinutes > 0
+      ? await db.breakSlot.findMany({
+          where: {
+            userId: user.id,
+            status: "PLANNED",
+            plannedStart: { gte: dayStart, lt: dayEnd },
+          },
+          orderBy: { plannedStart: "asc" },
+        })
+      : [];
+
+  const slotUpdates: Prisma.PrismaPromise<unknown>[] = [];
+  let overflowLeft = overflowMinutes;
+  for (const slot of nextSlots) {
+    if (overflowLeft <= 0) break;
+    if (slot.plannedDurationMinutes <= overflowLeft) {
+      overflowLeft -= slot.plannedDurationMinutes;
+      slotUpdates.push(
+        db.breakSlot.update({
+          where: { id: slot.id },
+          data: { status: "CONSUMED" },
+        }),
+      );
+    } else {
+      slotUpdates.push(
+        db.breakSlot.update({
+          where: { id: slot.id },
+          data: {
+            plannedDurationMinutes: slot.plannedDurationMinutes - overflowLeft,
+          },
+        }),
+      );
+      overflowLeft = 0;
+    }
+  }
+
   await db.$transaction([
     db.breakSession.update({
       where: { id: session.id },
@@ -173,11 +201,8 @@ export async function endBreakAction(
           }),
         ]
       : []),
+    ...slotUpdates,
   ]);
-
-  const calendarBounds = getZonedDayBounds(now, user.timezone);
-  const dayStart = todayShift?.windowStart ?? calendarBounds.start;
-  const dayEnd = todayShift?.windowEnd ?? calendarBounds.end;
 
   const completedToday = await db.breakSession.aggregate({
     where: {

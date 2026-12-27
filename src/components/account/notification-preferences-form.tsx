@@ -3,6 +3,7 @@
 import { useActionState } from "react";
 import { AlertCircle, CheckCircle2, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { BrowserNotificationStatus } from "@/components/notifications/browser-notification-status";
 import {
   updateNotificationPreferencesAction,
   type ProfileActionState,
@@ -62,9 +63,16 @@ export function NotificationPreferencesForm({
         ))}
       </ul>
 
+      <div className="space-y-2 rounded-lg border border-outline-variant bg-surface-container-low px-3 py-2.5">
+        <p className="text-xs font-semibold text-on-surface">
+          Browser notifications
+        </p>
+        <BrowserNotificationStatus />
+      </div>
+
       <p className="text-xs leading-5 text-on-surface-variant">
-        In-app notifications are always stored. Browser push is not enabled in
-        this build.
+        In-app notifications are always stored for enabled categories. Browser
+        notifications need permission on each device you use.
       </p>
 
       {state.error ? (

@@ -3,6 +3,7 @@ export type BreakTiming = {
   remainingSeconds: number;
   progress: number;
   state: "running" | "warning" | "overtime";
+  isOpenEnded: boolean;
 };
 
 export function computeBreakTiming(
@@ -20,8 +21,9 @@ export function computeBreakTiming(
     return {
       elapsedSeconds,
       remainingSeconds: 0,
-      progress: 1,
+      progress: 0,
       state: "running",
+      isOpenEnded: true,
     };
   }
 
@@ -36,7 +38,13 @@ export function computeBreakTiming(
     state = "warning";
   }
 
-  return { elapsedSeconds, remainingSeconds, progress, state };
+  return {
+    elapsedSeconds,
+    remainingSeconds,
+    progress,
+    state,
+    isOpenEnded: false,
+  };
 }
 
 export function formatClockDuration(totalSeconds: number): string {

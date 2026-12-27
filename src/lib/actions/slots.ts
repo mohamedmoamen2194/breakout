@@ -27,9 +27,8 @@ const slotSchema = z.object({
     .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Pick a valid start time."),
   duration: z.coerce
     .number()
-    .int()
-    .min(5, "A break slot needs at least 5 minutes.")
-    .max(240, "A single slot cannot exceed 4 hours."),
+    .int("Enter a whole number of minutes.")
+    .min(1, "A break slot needs at least 1 minute."),
   note: z.string().trim().max(80, "Keep the note under 80 characters.").optional(),
 });
 
@@ -54,7 +53,6 @@ export async function saveSlotAction(
 
   const { id, time, duration, note } = parsed.data;
   const timeZone = user.timezone;
-  const now = new Date();
 
   const [config, snapshot] = await Promise.all([
     getEffectiveBreakConfig(user.id),
@@ -69,7 +67,7 @@ export async function saveSlotAction(
   }
 
   const shift = snapshot.shift;
-  const dayStart = getZonedDayStart(now, timeZone);
+  const dayStart = getZonedDayStart(shift.windowStart, timeZone);
   const plannedStart = resolveTimeInShiftWindow(
     shift.dayKey,
     shift.startTime,
@@ -93,23 +91,41 @@ export async function saveSlotAction(
     (slot) => slot.status === "PLANNED" && slot.id !== id,
   );
 
-  const plannedMinutes = otherSlots.reduce(
-    (total, slot) => total + slot.plannedDurationMinutes,
-    0,
-  );
   const allowanceMinutes = getAllowanceForShift(
     config.dailyAllowanceMinutes,
     shift,
   );
-  const availableMinutes =
-    allowanceMinutes - snapshot.usedMinutes - plannedMinutes;
+  const plannedMinutes = otherSlots.reduce(
+    (total, slot) => total + slot.plannedDurationMinutes,
+    0,
+  );
 
-  if (duration > availableMinutes) {
+  if (duration > allowanceMinutes) {
+    return {
+      error: `A single break cannot exceed your daily allowance of ${allowanceMinutes} minutes.`,
+      savedAt: null,
+    };
+  }
+
+  if (plannedMinutes + duration > allowanceMinutes) {
+    const planRemaining = Math.max(0, allowanceMinutes - plannedMinutes);
+    return {
+      error:
+        planRemaining > 0
+          ? `Your planned breaks cannot exceed your daily allowance. Only ${planRemaining} minutes are left to plan.`
+          : "Your planned breaks have already used today's full daily allowance.",
+      savedAt: null,
+    };
+  }
+
+  const remainingMinutes = allowanceMinutes - snapshot.usedMinutes;
+  if (plannedMinutes + duration > remainingMinutes) {
+    const availableMinutes = Math.max(0, remainingMinutes - plannedMinutes);
     return {
       error:
         availableMinutes > 0
-          ? `Only ${availableMinutes} minutes are left to plan today.`
-          : "No unallocated break time is left for today.",
+          ? `Only ${availableMinutes} minutes remain in today's allowance after breaks already taken.`
+          : "No allowance remains today after breaks already taken.",
       savedAt: null,
     };
   }
@@ -135,6 +151,7 @@ export async function saveSlotAction(
       const updated = await db.breakSlot.updateMany({
         where: { id, userId: user.id },
         data: {
+          day: dayStart,
           plannedStart,
           plannedDurationMinutes: duration,
           note: note || null,

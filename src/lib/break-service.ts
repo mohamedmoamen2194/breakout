@@ -3,6 +3,7 @@ import { cache } from "react";
 import { db } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/current-user";
 import { getZonedDateKey, getZonedDayBounds } from "@/lib/utils";
+import { ensureAlwaysKeepPlansApplied } from "@/lib/saved-plans";
 import {
   FIXED_SHIFT_NAME,
   getShiftWindow,
@@ -289,11 +290,44 @@ export const getTodaySnapshot = cache(
     const dayStart = shift?.windowStart ?? calendarBounds.start;
     const dayEnd = shift?.windowEnd ?? calendarBounds.end;
 
-    const [slots, sessions, activeSession] = await Promise.all([
+    if (shift) {
+      const [config, occupiedSlots] = await Promise.all([
+        getEffectiveBreakConfig(userId),
+        db.breakSlot.findMany({
+          where: {
+            userId,
+            status: { not: "CANCELLED" },
+            plannedStart: { gte: dayStart, lt: dayEnd },
+          },
+          select: {
+            plannedStart: true,
+            plannedDurationMinutes: true,
+          },
+        }),
+      ]);
+
+      await ensureAlwaysKeepPlansApplied({
+        userId,
+        timeZone,
+        shift,
+        config,
+        existingSlots: occupiedSlots,
+      });
+    }
+
+    const [slots, planSlots, sessions, activeSession] = await Promise.all([
       db.breakSlot.findMany({
         where: {
           userId,
           status: "PLANNED",
+          plannedStart: { gte: dayStart, lt: dayEnd },
+        },
+        orderBy: { plannedStart: "asc" },
+      }),
+      db.breakSlot.findMany({
+        where: {
+          userId,
+          status: { not: "CANCELLED" },
           plannedStart: { gte: dayStart, lt: dayEnd },
         },
         orderBy: { plannedStart: "asc" },
@@ -331,9 +365,10 @@ export const getTodaySnapshot = cache(
     return {
       dayStart,
       dayEnd,
-      dayKey: getZonedDateKey(now, timeZone),
+      dayKey: shift?.dayKey ?? getZonedDateKey(now, timeZone),
       shift,
       slots,
+      planSlots,
       sessions,
       active,
       completed,

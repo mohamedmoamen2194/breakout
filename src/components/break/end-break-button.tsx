@@ -1,54 +1,96 @@
 "use client";
 
-import { useActionState, useState } from "react";
-import { AlertCircle, Check, Square } from "lucide-react";
+import { useEffect, useRef, useState, useActionState } from "react";
+import { AlertCircle, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { endBreakAction, type BreakActionState } from "@/lib/actions/break";
 
 const initialState: BreakActionState = { error: null };
+const CANCEL_WINDOW_SECONDS = 3;
 
 export function EndBreakButton({ sessionId }: { sessionId: string }) {
   const [state, formAction, isPending] = useActionState(
     endBreakAction,
     initialState,
   );
-  const [confirming, setConfirming] = useState(false);
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const submittedRef = useRef(false);
+
+  useEffect(() => {
+    if (countdown === null) {
+      submittedRef.current = false;
+      return;
+    }
+
+    if (countdown <= 0) {
+      if (!submittedRef.current) {
+        submittedRef.current = true;
+        formRef.current?.requestSubmit();
+      }
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      setCountdown((current) => (current === null ? null : current - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [countdown]);
+
+  useEffect(() => {
+    if (state.error) {
+      submittedRef.current = false;
+      setCountdown(null);
+    }
+  }, [state.error]);
+
+  const counting = countdown !== null;
 
   return (
     <div className="space-y-3">
-      {!confirming ? (
-        <Button
-          size="lg"
-          variant="primary"
-          className="w-full"
-          onClick={() => setConfirming(true)}
-        >
-          <Square className="fill-current" aria-hidden="true" />
-          End break
-        </Button>
-      ) : (
-        <form action={formAction} className="space-y-3">
-          <input type="hidden" name="sessionId" value={sessionId} />
-          <div className="rounded-xl bg-surface-container-high px-4 py-3 text-center text-sm font-medium text-on-surface">
-            Record this break now? The end time is set by the server.
-          </div>
-          <div className="grid grid-cols-2 gap-2">
+      <form ref={formRef} action={formAction} className="space-y-3">
+        <input type="hidden" name="sessionId" value={sessionId} />
+        {!counting ? (
+          <Button
+            type="button"
+            size="lg"
+            variant="primary"
+            className="w-full"
+            onClick={() => {
+              submittedRef.current = false;
+              setCountdown(CANCEL_WINDOW_SECONDS);
+            }}
+            disabled={isPending}
+          >
+            <Square className="fill-current" aria-hidden="true" />
+            End break
+          </Button>
+        ) : (
+          <>
+            <div
+              role="status"
+              className="rounded-xl bg-surface-container-high px-4 py-3 text-center text-sm font-medium text-on-surface"
+            >
+              {isPending
+                ? "Ending break…"
+                : `Ending break in ${countdown}s — tap cancel to keep going.`}
+            </div>
             <Button
               type="button"
               variant="outline"
               size="lg"
-              onClick={() => setConfirming(false)}
+              className="w-full"
+              onClick={() => {
+                submittedRef.current = false;
+                setCountdown(null);
+              }}
               disabled={isPending}
             >
-              Keep going
+              Cancel
             </Button>
-            <Button type="submit" size="lg" disabled={isPending}>
-              <Check aria-hidden="true" />
-              {isPending ? "Saving…" : "End break"}
-            </Button>
-          </div>
-        </form>
-      )}
+          </>
+        )}
+      </form>
 
       {state.error ? (
         <p

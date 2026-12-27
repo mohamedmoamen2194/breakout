@@ -59,9 +59,8 @@ export function SlotForm({
               id={`duration-${slot?.id ?? "new"}`}
               name="duration"
               type="number"
-              min={5}
-              max={240}
-              step={5}
+              min={1}
+              step={1}
               defaultValue={slot?.duration ?? defaultDuration}
               required
             />

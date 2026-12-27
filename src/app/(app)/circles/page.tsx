@@ -18,7 +18,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { SectionHeading } from "@/components/ui/section-heading";
 import { Field, Input, Label } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
-import { formatRelativeTime } from "@/lib/utils";
+import { formatRelativeTime, getCircleCardPreview } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Circles" };
 
@@ -47,6 +47,19 @@ export default async function CirclesPage() {
           orderBy: { createdAt: "desc" },
           take: 1,
           include: { sender: { select: { displayName: true } } },
+        },
+        polls: {
+          orderBy: { createdAt: "desc" },
+          take: 1,
+          include: { createdBy: { select: { displayName: true } } },
+        },
+        orderSummaries: {
+          orderBy: { updatedAt: "desc" },
+          take: 1,
+          select: {
+            updatedAt: true,
+            items: { select: { quantity: true } },
+          },
         },
       },
       orderBy: { updatedAt: "desc" },
@@ -299,7 +312,7 @@ export default async function CirclesPage() {
         ) : (
           <ul className="grid gap-4 sm:grid-cols-2">
             {circles.map((circle) => {
-              const lastMessage = circle.messages[0];
+              const preview = getCircleCardPreview(circle);
               return (
                 <li key={circle.id} className="min-w-0">
                   <Link
@@ -350,11 +363,7 @@ export default async function CirclesPage() {
                         className="shrink-0"
                       />
                       <p className="min-w-0 flex-1 truncate text-right text-xs text-on-surface-variant">
-                        {lastMessage
-                          ? lastMessage.sender
-                            ? `${lastMessage.sender.displayName}: ${lastMessage.body}`
-                            : lastMessage.body
-                          : "No messages yet"}
+                        {preview ?? "No messages yet"}
                       </p>
                     </div>
                   </Link>

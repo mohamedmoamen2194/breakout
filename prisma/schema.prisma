@@ -163,6 +163,7 @@ model User {
   memberships             OrganizationMembership[]
   breakSlots              BreakSlot[]
   breakSessions           BreakSession[]
+  savedBreakPlans         SavedBreakPlan[]
   ownedCircles            Circle[]                 @relation("CircleOwner")
   circleMemberships       CircleMembership[]
   messages                Message[]
@@ -327,6 +328,7 @@ model PersonalBreakSettings {
   dailyAllowanceMinutes Int      @default(60)
   warningThresholdMinutes Int    @default(5)
   allowUnscheduledBreaks Boolean @default(true)
+  cycleStartDay         Int      @default(1)
   timezone              String   @default("UTC")
   shiftType             ShiftType @default(FLEXIBLE)
   fixedStartTime        String?
@@ -389,6 +391,21 @@ model BreakSlot {
   sessions    BreakSession[]
 
   @@index([userId, day])
+}
+
+model SavedBreakPlan {
+  id                   String   @id @default(cuid())
+  userId               String
+  name                 String
+  slots                Json
+  alwaysKeep           Boolean  @default(false)
+  lastAutoAppliedDayKey String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
 }
 
 model BreakSession {
@@ -553,6 +570,7 @@ model GroupOrderSummary {
   status         GroupOrderStatus @default(DRAFT)
   currency       String           @default("USD")
   estimatedTotalCents Int?
+  deliveryFeeCents Int?
   note           String?
   createdAt      DateTime         @default(now())
   updatedAt      DateTime         @updatedAt

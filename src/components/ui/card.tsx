@@ -27,7 +27,7 @@ export function Card({ className, variant, padding, ...props }: CardProps) {
   return (
     <div
       className={cn(
-        "flex flex-col h-full",
+        "flex flex-col",
         cardVariants({ variant, padding }),
         className,
       )}

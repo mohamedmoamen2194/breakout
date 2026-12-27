@@ -237,3 +237,230 @@ export function formatMoney(cents: number | null | undefined, currency = "USD") 
     currency,
   }).format(cents / 100);
 }
+
+type CirclePreviewPayload = Record<string, unknown>;
+
+function isJsonLike(body: string): boolean {
+  const trimmed = body.trim();
+  return trimmed.startsWith("{") || trimmed.startsWith("[");
+}
+
+function parseCirclePreviewPayload(body: string): CirclePreviewPayload | null {
+  const trimmed = body.trim();
+  if (!isJsonLike(trimmed)) return null;
+
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) return { items: parsed };
+    if (parsed && typeof parsed === "object") {
+      return parsed as CirclePreviewPayload;
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+function previewText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.replace(/\s+/g, " ").trim();
+  return text.length > 0 ? text : null;
+}
+
+function previewNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function formatSharedPlanPreview(
+  payload: CirclePreviewPayload | null,
+  senderName?: string | null,
+): string {
+  const slots = Array.isArray(payload?.slots) ? payload.slots : [];
+  const base = senderName ? `${senderName} shared` : "Shared";
+
+  if (slots.length === 0) {
+    return `${base} a break plan`;
+  }
+
+  const totalMinutes =
+    previewNumber(payload?.totalMinutes) ??
+    slots.reduce((sum, slot) => {
+      if (!slot || typeof slot !== "object") return sum;
+      return sum + (previewNumber((slot as { duration?: unknown }).duration) ?? 0);
+    }, 0);
+  const slotLabel = slots.length === 1 ? "slot" : "slots";
+  return `${base} a break plan · ${slots.length} ${slotLabel} · ${formatMinutes(totalMinutes)}`;
+}
+
+function formatPollPreview(
+  payload: CirclePreviewPayload | null,
+  body: string,
+  senderName?: string | null,
+): string {
+  const base = senderName ? `${senderName} started a poll` : "Poll started";
+  const question =
+    previewText(payload?.question) ??
+    previewText(payload?.title) ??
+    (!isJsonLike(body) ? previewText(body) : null);
+  return question ? `${base} · ${question}` : base;
+}
+
+function formatOrderPreview(
+  payload: CirclePreviewPayload | null,
+  body: string,
+  senderName?: string | null,
+): string {
+  const singleItem =
+    payload?.item && typeof payload.item === "object"
+      ? (payload.item as CirclePreviewPayload)
+      : null;
+  const label = previewText(payload?.label) ?? previewText(singleItem?.label);
+  const singleQuantity =
+    previewNumber(payload?.quantity) ?? previewNumber(singleItem?.quantity) ?? 1;
+
+  if (label) {
+    const quantity = Math.max(1, Math.round(singleQuantity));
+    return `${senderName ? `${senderName} added` : "Added"} ${label}${quantity > 1 ? ` ×${quantity}` : ""} to the group order`;
+  }
+
+  const items = Array.isArray(payload?.items) ? payload.items : [];
+  if (items.length > 0) {
+    const totalQuantity = items.reduce((sum, item) => {
+      if (!item || typeof item !== "object") return sum + 1;
+      return sum + Math.max(1, previewNumber((item as { quantity?: unknown }).quantity) ?? 1);
+    }, 0);
+    const itemLabel = items.length === 1 ? "item" : "items";
+    return `${senderName ? `${senderName} updated` : "Updated"} the group order · ${items.length} ${itemLabel} · ${totalQuantity} total`;
+  }
+
+  const plainBody = !isJsonLike(body) ? previewText(body) : null;
+  if (plainBody) return `${senderName ? `${senderName} updated` : "Updated"} the circle order · ${plainBody}`;
+  return senderName ? `${senderName} updated the circle order` : "Circle order updated";
+}
+
+export function formatCirclePollPreview(poll: {
+  question: string;
+  createdBy?: { displayName?: string | null } | null;
+}): string {
+  const senderName = poll.createdBy?.displayName;
+  return formatPollPreview(
+    { kind: "poll", question: poll.question },
+    poll.question,
+    senderName,
+  );
+}
+
+export function formatCircleOrderPreview(order: {
+  items?: Array<{ quantity?: number | null }> | null;
+}): string {
+  return formatOrderPreview(
+    { kind: "group-order", items: order.items ?? [] },
+    "",
+  );
+}
+
+export function formatCircleMessagePreview(message: {
+  type?: string | null;
+  body: string;
+  sender?: { displayName: string } | null;
+}): string {
+  const senderName = message.sender?.displayName;
+  const type = (message.type ?? "").toUpperCase();
+  const payload = parseCirclePreviewPayload(message.body);
+  const kind =
+    previewText(payload?.kind)?.toLowerCase().replace(/[_\s]+/g, "-") ?? "";
+
+  if (
+    type === "GROUP_BREAK" ||
+    kind === "break-plan" ||
+    kind === "shared-plan"
+  ) {
+    return formatSharedPlanPreview(payload, senderName);
+  }
+
+  if (
+    type === "GROUP_ORDER_SUMMARY" ||
+    type === "GROUP_ORDER" ||
+    kind === "order" ||
+    kind === "group-order" ||
+    kind === "order-summary"
+  ) {
+    return formatOrderPreview(payload, message.body, senderName);
+  }
+
+  if (type === "POLL" || kind === "poll") {
+    return formatPollPreview(payload, message.body, senderName);
+  }
+
+  if (payload && typeof payload.question === "string") {
+    return formatPollPreview(payload, message.body, senderName);
+  }
+
+  if (payload && Array.isArray(payload.items)) {
+    return formatOrderPreview(payload, message.body, senderName);
+  }
+
+  if (type === "FOOD_SUGGESTION") {
+    return senderName ? `${senderName} shared a food idea` : "Food idea shared";
+  }
+
+  if (type === "SYSTEM") {
+    return message.body;
+  }
+
+  if (payload && (isJsonLike(message.body) || type !== "TEXT")) {
+    return senderName
+      ? `${senderName} shared an update`
+      : "Shared an update";
+  }
+
+  return senderName ? `${senderName}: ${message.body}` : message.body;
+}
+
+export function getCircleCardPreview(circle: {
+  messages?: Array<{
+    type?: string | null;
+    body: string;
+    createdAt?: Date | string | null;
+    sender?: { displayName: string } | null;
+  }>;
+  polls?: Array<{
+    question: string;
+    createdAt?: Date | string | null;
+    createdBy?: { displayName?: string | null } | null;
+  }>;
+  orderSummaries?: Array<{
+    updatedAt?: Date | string | null;
+    items?: Array<{ quantity?: number | null }> | null;
+  }>;
+}): string | null {
+  const candidates: { at: number; text: string }[] = [];
+
+  const message = circle.messages?.[0];
+  if (message) {
+    candidates.push({
+      at: message.createdAt ? new Date(message.createdAt).getTime() : 0,
+      text: formatCircleMessagePreview(message),
+    });
+  }
+
+  const poll = circle.polls?.[0];
+  if (poll) {
+    candidates.push({
+      at: poll.createdAt ? new Date(poll.createdAt).getTime() : 0,
+      text: formatCirclePollPreview(poll),
+    });
+  }
+
+  const order = circle.orderSummaries?.[0];
+  if (order) {
+    candidates.push({
+      at: order.updatedAt ? new Date(order.updatedAt).getTime() : 0,
+      text: formatCircleOrderPreview(order),
+    });
+  }
+
+  candidates.sort((a, b) => b.at - a.at);
+  return candidates[0]?.text ?? null;
+}

@@ -149,6 +149,53 @@ export async function updateNotificationPreferencesAction(
   };
 }
 
+export async function updateBreakCycleStartDayAction(
+  _previous: ProfileActionState,
+  formData: FormData,
+): Promise<ProfileActionState> {
+  const user = await requireUser();
+  const parsed = z
+    .object({
+      cycleStartDay: z.coerce
+        .number()
+        .int()
+        .min(1, "Choose a cycle start day between 1 and 31.")
+        .max(31, "Choose a cycle start day between 1 and 31."),
+    })
+    .safeParse({
+      cycleStartDay: formData.get("cycleStartDay"),
+    });
+
+  if (!parsed.success) {
+    return {
+      error:
+        parsed.error.issues[0]?.message ??
+        "Choose a cycle start day between 1 and 31.",
+      message: null,
+    };
+  }
+
+  await db.personalBreakSettings.upsert({
+    where: { userId: user.id },
+    update: { cycleStartDay: parsed.data.cycleStartDay },
+    create: {
+      userId: user.id,
+      cycleStartDay: parsed.data.cycleStartDay,
+      timezone: user.timezone,
+    },
+  });
+
+  revalidatePath("/profile");
+  revalidatePath("/breaks");
+  revalidatePath("/home");
+  revalidatePath("/breaks/exceeding", "layout");
+
+  return {
+    error: null,
+    message: `Break cycles now start on day ${parsed.data.cycleStartDay} of each month.`,
+  };
+}
+
 export async function updatePersonalBreakSettingsAction(
   _previous: ProfileActionState,
   formData: FormData,

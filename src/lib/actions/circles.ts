@@ -7,12 +7,12 @@ import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/current-user";
 import { destroySession } from "@/lib/auth/session";
 import {
-  getAllowanceForShift,
   getEffectiveBreakConfig,
   getTodaySnapshot,
 } from "@/lib/break-service";
 import { resolveTimeInShiftWindow } from "@/lib/shifts";
-import { getZonedDayStart } from "@/lib/utils";
+import { formatMinutes, getZonedDayStart } from "@/lib/utils";
+import { notifyCircleMembers } from "@/lib/notification-service";
 import type { ChatMessage, ChatPoll, ChatUser } from "@/lib/chat-types";
 
 export type MessageActionState = {
@@ -27,6 +27,12 @@ const chatUserSelect = {
   avatarColor: true,
   avatarUrl: true,
 } as const;
+
+function summarizeMessage(body: string, maxLength = 140): string {
+  const singleLine = body.replace(/\s+/g, " ").trim();
+  if (singleLine.length <= maxLength) return singleLine;
+  return `${singleLine.slice(0, maxLength - 1)}…`;
+}
 
 function toChatUser(user: {
   id: string;
@@ -182,8 +188,21 @@ export async function sendMessageAction(
     },
   });
 
+  await notifyCircleMembers({
+    circleId: parsed.data.circleId,
+    actorId: user.id,
+    type: "CIRCLE_MESSAGE",
+    eventKey: `message:${message.id}`,
+    build: (circleName) => ({
+      title: `New message in ${circleName}`,
+      body: `${user.displayName}: ${summarizeMessage(parsed.data.body)}`,
+      href: `/circles/${parsed.data.circleId}`,
+    }),
+  });
+
   revalidatePath("/circles");
   revalidatePath("/home");
+  revalidatePath("/activity");
 
   return { error: null, sentAt: Date.now(), message: toChatMessage(message) };
 }
@@ -317,7 +336,22 @@ export async function createPollAction(
     },
   });
 
+  await notifyCircleMembers({
+    circleId: parsed.data.circleId,
+    actorId: user.id,
+    type: "CIRCLE_MESSAGE",
+    eventKey: `poll:${poll.id}`,
+    build: (circleName) => ({
+      title: `Poll: "${parsed.data.question}"`,
+      body: `${user.displayName} started a poll in ${circleName}.`,
+      href: `/circles/${parsed.data.circleId}#poll-${poll.id}`,
+    }),
+  });
+
   revalidatePath("/home");
+  revalidatePath("/circles");
+  revalidatePath(`/circles/${parsed.data.circleId}`);
+  revalidatePath("/activity");
 
   return {
     error: null,
@@ -392,8 +426,22 @@ export async function shareDayPlanAction(
     },
   });
 
+  await notifyCircleMembers({
+    circleId,
+    actorId: user.id,
+    type: "GROUP_BREAK",
+    eventKey: `plan:${message.id}`,
+    build: (circleName) => ({
+      title: `Break plan shared in ${circleName}`,
+      body: `${user.displayName} shared ${slots.length} ${slots.length === 1 ? "slot" : "slots"} · ${formatMinutes(snapshot.plannedMinutes)}`,
+      href: `/circles/${circleId}`,
+    }),
+  });
+
   revalidatePath("/circles");
+  revalidatePath(`/circles/${circleId}`);
   revalidatePath("/home");
+  revalidatePath("/activity");
 
   return {
     error: null,
@@ -431,7 +479,6 @@ export async function applySharedPlanAction(formData: FormData): Promise<void> {
   if (plan.kind !== "break-plan" || !Array.isArray(plan.slots)) return;
 
   const timeZone = user.timezone;
-  const now = new Date();
   const [config, snapshot] = await Promise.all([
     getEffectiveBreakConfig(user.id),
     getTodaySnapshot(user.id, timeZone),
@@ -442,11 +489,7 @@ export async function applySharedPlanAction(formData: FormData): Promise<void> {
   }
 
   const shift = snapshot.shift;
-  const dayStart = getZonedDayStart(now, timeZone);
-  let available =
-    getAllowanceForShift(config.dailyAllowanceMinutes, shift) -
-    snapshot.usedMinutes -
-    snapshot.plannedMinutes;
+  const dayStart = getZonedDayStart(shift.windowStart, timeZone);
 
   const intervals = snapshot.slots.map((slot) => {
     const start = new Date(slot.plannedStart).getTime();
@@ -463,11 +506,8 @@ export async function applySharedPlanAction(formData: FormData): Promise<void> {
     if (typeof candidate?.time !== "string") continue;
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(candidate.time)) continue;
 
-    let duration = Number(candidate.duration);
-    if (!Number.isFinite(duration)) continue;
-    duration = Math.round(duration);
-    if (duration < 5 || duration > 240) continue;
-    if (duration > available) continue;
+    const duration = Number(candidate.duration);
+    if (!Number.isInteger(duration) || duration < 1) continue;
 
     const plannedStart = resolveTimeInShiftWindow(
       shift.dayKey,
@@ -502,7 +542,6 @@ export async function applySharedPlanAction(formData: FormData): Promise<void> {
           ? candidate.note.slice(0, 80)
           : null,
     });
-    available -= duration;
   }
 
   if (toCreate.length > 0) {
@@ -603,6 +642,161 @@ async function requireOwner(userId: string, circleId: string) {
   return membership && membership.role === "OWNER" && membership.status === "ACTIVE"
     ? membership
     : null;
+}
+
+export type RenameCircleActionState = {
+  error: string | null;
+  message: string | null;
+  renamedAt: number | null;
+};
+
+const renameCircleSchema = z.object({
+  circleId: z.string().min(1),
+  name: z
+    .string()
+    .trim()
+    .min(2, "Enter a circle name.")
+    .max(60, "Keep the circle name under 60 characters."),
+});
+
+export async function renameCircleAction(
+  _previous: RenameCircleActionState,
+  formData: FormData,
+): Promise<RenameCircleActionState> {
+  const user = await requireUser();
+  const parsed = renameCircleSchema.safeParse({
+    circleId: formData.get("circleId"),
+    name: formData.get("name"),
+  });
+
+  if (!parsed.success) {
+    return {
+      error: parsed.error.issues[0]?.message ?? "Check the circle name.",
+      message: null,
+      renamedAt: null,
+    };
+  }
+
+  const owner = await requireOwner(user.id, parsed.data.circleId);
+  if (!owner) {
+    return {
+      error: "Only the circle owner can rename this circle.",
+      message: null,
+      renamedAt: null,
+    };
+  }
+
+  await db.circle.update({
+    where: { id: parsed.data.circleId },
+    data: { name: parsed.data.name },
+  });
+
+  revalidatePath("/circles");
+  revalidatePath(`/circles/${parsed.data.circleId}`);
+  revalidatePath("/home");
+  revalidatePath("/activity");
+
+  return {
+    error: null,
+    message: "Circle renamed.",
+    renamedAt: Date.now(),
+  };
+}
+
+export async function removeCircleMemberAction(
+  formData: FormData,
+): Promise<void> {
+  const user = await requireUser();
+  const membershipId = formData.get("membershipId");
+
+  if (typeof membershipId !== "string" || !membershipId) return;
+
+  const membership = await db.circleMembership.findFirst({
+    where: { id: membershipId, status: "ACTIVE" },
+  });
+  if (!membership) return;
+
+  const owner = await requireOwner(user.id, membership.circleId);
+  if (
+    !owner ||
+    membership.userId === user.id ||
+    membership.role === "OWNER"
+  ) {
+    return;
+  }
+
+  await db.circleMembership.delete({
+    where: { id: membership.id },
+  });
+
+  revalidatePath("/circles");
+  revalidatePath(`/circles/${membership.circleId}`);
+  revalidatePath("/home");
+  revalidatePath("/activity");
+}
+
+export async function leaveCircleAction(formData: FormData): Promise<void> {
+  const user = await requireUser();
+  const circleId = formData.get("circleId");
+
+  if (typeof circleId !== "string" || !circleId) return;
+
+  const membership = await requireMembership(user.id, circleId);
+  if (!membership) {
+    redirect("/circles");
+  }
+
+  const circle = await db.circle.findUnique({
+    where: { id: circleId },
+    select: { id: true, ownerId: true },
+  });
+  if (!circle) {
+    redirect("/circles");
+  }
+
+  const isOwner =
+    membership.role === "OWNER" || circle.ownerId === user.id;
+
+  if (!isOwner) {
+    await db.circleMembership.delete({
+      where: { id: membership.id },
+    });
+  } else {
+    const nextOwner = await db.circleMembership.findFirst({
+      where: {
+        circleId,
+        status: "ACTIVE",
+        userId: { not: user.id },
+      },
+      orderBy: [{ joinedAt: "asc" }, { id: "asc" }],
+    });
+
+    if (nextOwner) {
+      await db.$transaction([
+        db.circleMembership.delete({
+          where: { id: membership.id },
+        }),
+        db.circleMembership.update({
+          where: { id: nextOwner.id },
+          data: { role: "OWNER" },
+        }),
+        db.circle.update({
+          where: { id: circleId },
+          data: { ownerId: nextOwner.userId },
+        }),
+      ]);
+    } else {
+      await db.circle.delete({
+        where: { id: circleId },
+      });
+    }
+  }
+
+  revalidatePath("/circles");
+  revalidatePath(`/circles/${circleId}`);
+  revalidatePath("/home");
+  revalidatePath("/activity");
+  redirect("/circles");
 }
 
 export async function createCircleAction(

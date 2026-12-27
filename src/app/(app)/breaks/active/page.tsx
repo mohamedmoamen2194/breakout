@@ -16,6 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { ActiveBreakClock } from "@/components/break/active-break-clock";
 import { EndBreakButton } from "@/components/break/end-break-button";
+import { LiveAllowanceLeft } from "@/components/break/live-allowance";
 
 export const metadata: Metadata = { title: "Active break" };
 
@@ -40,10 +41,6 @@ export default async function ActiveBreakPage() {
   const allowanceMinutes = getAllowanceForShift(
     config.dailyAllowanceMinutes,
     snapshot.shift,
-  );
-  const remainingAllowance = Math.max(
-    0,
-    allowanceMinutes - snapshot.usedMinutes,
   );
   const willExceedAllowance =
     active.plannedDurationMinutes !== null &&
@@ -123,7 +120,12 @@ export default async function ActiveBreakPage() {
                   Daily allowance left
                 </dt>
                 <dd className="font-semibold text-on-surface">
-                  {formatMinutes(remainingAllowance)}
+                  <LiveAllowanceLeft
+                    allowanceMinutes={allowanceMinutes}
+                    completedUsedMinutes={snapshot.usedMinutes}
+                    activeStartedAt={active.startedAt.toISOString()}
+                    serverNow={serverNow}
+                  />
                 </dd>
               </div>
             </dl>

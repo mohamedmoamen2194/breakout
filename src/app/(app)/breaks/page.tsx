@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import {
+  AlertCircle,
   ArrowRight,
-  CalendarClock,
   CheckCircle2,
   ChevronDown,
   Coffee,
@@ -21,6 +21,14 @@ import {
   getShiftOptions,
   getTodaySnapshot,
 } from "@/lib/break-service";
+import { getCurrentCycleSummary } from "@/lib/break-cycle-service";
+import { formatHoursMinutes } from "@/lib/break-cycles";
+import {
+  dayKeyToZonedDate,
+  getShiftScheduleForUser,
+  resolveShiftDayKey,
+} from "@/lib/shift-day";
+import { parseSavedPlanSlots } from "@/lib/saved-plans";
 import { deleteSlotAction } from "@/lib/actions/slots";
 import { PageHeader } from "@/components/ui/page-header";
 import { Card } from "@/components/ui/card";
@@ -30,6 +38,8 @@ import { SectionHeading } from "@/components/ui/section-heading";
 import { EmptyState } from "@/components/ui/empty-state";
 import { SlotForm } from "@/components/break/slot-form";
 import { StartBreakButton } from "@/components/break/start-break-button";
+import { SaveCurrentPlanButton } from "@/components/break/save-plan-button";
+import { SavedPlansList } from "@/components/break/saved-plans-list";
 import { DailyShiftPicker } from "@/components/shifts/daily-shift-picker";
 import { FixedShiftSummary } from "@/components/shifts/fixed-shift-summary";
 import { getShiftElapsedMinutes } from "@/lib/shifts";
@@ -40,6 +50,11 @@ import {
   formatMinutes,
   formatTimeRange,
 } from "@/lib/utils";
+import {
+  getPlanSlotStatus,
+  planSlotStatusLabel,
+  planSlotStatusVariant,
+} from "@/lib/plan-status";
 
 export const metadata: Metadata = { title: "Breaks" };
 
@@ -63,35 +78,57 @@ export default async function BreaksPage({
   const { applied } = await searchParams;
   const appliedCount = Number.parseInt(applied ?? "", 10);
 
-  const [config, snapshot, active, recentSessions, weekSessions, shiftSetup] =
-    await Promise.all([
-      getEffectiveBreakConfig(user.id),
-      getTodaySnapshot(user.id, timeZone),
-      getActiveSession(user.id),
-      db.breakSession.findMany({
-        where: { userId: user.id, status: "COMPLETED" },
-        orderBy: { startedAt: "desc" },
-        take: 5,
-      }),
-      db.breakSession.findMany({
-        where: {
-          userId: user.id,
-          status: "COMPLETED",
-          startedAt: { gte: addMinutes(now, -7 * 24 * 60) },
-        },
-        select: { actualDurationMinutes: true, startedAt: true },
-      }),
-      getShiftOptions(
-        user.id,
-        user.personalSettings
-          ? {
-              shiftType: user.personalSettings.shiftType,
-              fixedStartTime: user.personalSettings.fixedStartTime,
-              fixedEndTime: user.personalSettings.fixedEndTime,
-            }
-          : null,
-      ),
-    ]);
+  const [
+    config,
+    snapshot,
+    active,
+    recentSessions,
+    weekSessions,
+    shiftSetup,
+    cycleSummary,
+    savedPlanRows,
+    shiftSchedule,
+  ] = await Promise.all([
+    getEffectiveBreakConfig(user.id),
+    getTodaySnapshot(user.id, timeZone),
+    getActiveSession(user.id),
+    db.breakSession.findMany({
+      where: { userId: user.id, status: "COMPLETED" },
+      orderBy: { startedAt: "desc" },
+      take: 5,
+    }),
+    db.breakSession.findMany({
+      where: {
+        userId: user.id,
+        status: "COMPLETED",
+        startedAt: { gte: addMinutes(now, -7 * 24 * 60) },
+      },
+      select: { actualDurationMinutes: true, startedAt: true },
+    }),
+    getShiftOptions(
+      user.id,
+      user.personalSettings
+        ? {
+            shiftType: user.personalSettings.shiftType,
+            fixedStartTime: user.personalSettings.fixedStartTime,
+            fixedEndTime: user.personalSettings.fixedEndTime,
+          }
+        : null,
+    ),
+    getCurrentCycleSummary({ userId: user.id, timeZone }),
+    db.savedBreakPlan.findMany({
+      where: { userId: user.id },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, name: true, slots: true, alwaysKeep: true },
+    }),
+    getShiftScheduleForUser(user.id, user.personalSettings),
+  ]);
+  const savedPlans = savedPlanRows.map((plan) => ({
+    id: plan.id,
+    name: plan.name,
+    alwaysKeep: plan.alwaysKeep,
+    slots: parseSavedPlanSlots(plan.slots),
+  }));
 
   const allowanceMinutes = getAllowanceForShift(
     config.dailyAllowanceMinutes,
@@ -112,7 +149,7 @@ export default async function BreaksPage({
   );
   const activeDays = new Set(
     weekSessions.map((session) =>
-      new Date(session.startedAt).toISOString().slice(0, 10),
+      resolveShiftDayKey(session.startedAt, timeZone, shiftSchedule),
     ),
   ).size;
   const averageMinutes = activeDays > 0 ? Math.round(weekMinutes / activeDays) : 0;
@@ -122,11 +159,21 @@ export default async function BreaksPage({
   );
 
   const suggestedTime = toTimeInput(addMinutes(now, 30), timeZone);
+  const activeSlotId = active?.breakSlotId ?? null;
+  const sessionBySlotId = new Map<
+    string,
+    (typeof snapshot.sessions)[number]
+  >();
+  for (const session of snapshot.sessions) {
+    if (session.breakSlotId && !sessionBySlotId.has(session.breakSlotId)) {
+      sessionBySlotId.set(session.breakSlotId, session);
+    }
+  }
 
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow={formatDayLabel(now, timeZone)}
+        eyebrow={formatDayLabel(snapshot.shift?.windowStart ?? now, timeZone)}
         title="Breaks"
         description="Plan flexible slots, start a server-tracked break, and see where your allowance actually goes."
         actions={
@@ -193,26 +240,33 @@ export default async function BreaksPage({
         />
       ) : null}
 
-      {Number.isFinite(appliedCount) && appliedCount > 0 ? (
+      {applied !== undefined && Number.isFinite(appliedCount) ? (
         <Card variant="filled" padding="md" className="flex items-start gap-3">
-          <CheckCircle2
-            className="mt-0.5 size-5 text-primary"
-            aria-hidden="true"
-          />
+          {appliedCount > 0 ? (
+            <CheckCircle2
+              className="mt-0.5 size-5 text-primary"
+              aria-hidden="true"
+            />
+          ) : (
+            <AlertCircle
+              className="mt-0.5 size-5 text-primary"
+              aria-hidden="true"
+            />
+          )}
           <div>
             <p className="font-display text-base font-semibold text-on-surface">
-              Shared plan applied
+              {appliedCount > 0 ? "Plan applied" : "No new slots added"}
             </p>
             <p className="text-sm leading-6 text-on-surface-variant">
-              Added {appliedCount} break{" "}
-              {appliedCount === 1 ? "slot" : "slots"} from the circle plan to
-              today. Adjust or remove them below.
+              {appliedCount > 0
+                ? `Added ${appliedCount} break ${appliedCount === 1 ? "slot" : "slots"} to today's plan. Adjust or remove them below.`
+                : "This plan may already be applied, overlap existing slots, or fall outside today's shift."}
             </p>
           </div>
         </Card>
       ) : null}
 
-      <div className="grid grid-cols-3 gap-2 sm:gap-4">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-4">
         <Card padding="sm" className="min-w-0 space-y-1">
           <p className="label-overline truncate text-on-surface-variant">
             Allowance
@@ -250,6 +304,27 @@ export default async function BreaksPage({
             {formatMinutes(unallocatedMinutes)} left to plan
           </p>
         </Card>
+        <Link
+          href="/breaks/exceeding"
+          className="block min-w-0 rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+        >
+          <Card
+            padding="sm"
+            className="min-w-0 space-y-1 transition-colors hover:bg-surface-container-low"
+          >
+            <p className="label-overline truncate text-on-surface-variant">
+              Cycle exceeded
+            </p>
+            <p className="font-mono text-2xl font-bold tabular-nums text-on-surface sm:text-3xl">
+              {formatHoursMinutes(cycleSummary.totalExceededMinutes)}
+            </p>
+            <p className="truncate text-[11px] text-on-surface-variant sm:text-xs">
+              {cycleSummary.days.length > 0
+                ? `${cycleSummary.days.length} ${cycleSummary.days.length === 1 ? "day" : "days"} this cycle`
+                : "Current cycle"}
+            </p>
+          </Card>
+        </Link>
       </div>
 
       {active ? (
@@ -262,7 +337,7 @@ export default async function BreaksPage({
               Started at {formatClock(active.startedAt, timeZone)}
               {active.plannedDurationMinutes
                 ? ` · ${formatMinutes(active.plannedDurationMinutes)} planned`
-                : ""}
+                : " · open-ended"}
             </p>
             <p className="text-sm text-inverse-on-surface">
               Open the active break to see the live timer and end it safely.
@@ -276,25 +351,14 @@ export default async function BreaksPage({
             View active break
           </Link>
         </Card>
-      ) : !snapshot.shift ? null : remainingMinutes <= 0 ? (
-        <Card variant="filled" padding="lg" className="flex items-start gap-3">
-          <CalendarClock className="mt-0.5 size-5 text-primary" aria-hidden="true" />
-          <div>
-            <p className="font-display text-base font-semibold text-on-surface">
-              Allowance complete for today
-            </p>
-            <p className="text-sm leading-6 text-on-surface-variant">
-              You have used your full allowance. You can still plan tomorrow, and
-              your history is always available.
-            </p>
-          </div>
-        </Card>
-      ) : (
+      ) : !snapshot.shift ? null : (
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-sm text-on-surface-variant">
-            {config.allowUnscheduledBreaks
-              ? "No plan needed — a flexible break starts from now and defaults to 15 minutes."
-              : "Your policy requires starting from a planned slot. Add one below first."}
+            {remainingMinutes <= 0
+              ? `Daily allowance reached — you can still take a break. Time beyond the allowance counts toward cycle exceeding.`
+              : config.allowUnscheduledBreaks
+                ? "No plan needed — a flexible break starts a timer from now and counts up."
+                : "Your policy requires starting from a planned slot. Add one below first."}
           </p>
           <StartBreakButton
             className="w-full sm:w-56"
@@ -304,18 +368,24 @@ export default async function BreaksPage({
       )}
 
       <div className="grid gap-5 lg:grid-cols-[1.4fr_1fr]">
-        <div className="space-y-5 h-full">
-        <Card padding="lg" className="space-y-4 h-full">
+        <div className="space-y-5">
+        <Card padding="lg" className="space-y-4">
           <SectionHeading
             title="Today's plan"
             action={
-              <Badge variant={unallocatedMinutes > 0 ? "secondary" : "neutral"} size="md">
-                {formatMinutes(unallocatedMinutes)} unallocated
-              </Badge>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <Badge
+                  variant={unallocatedMinutes > 0 ? "secondary" : "neutral"}
+                  size="md"
+                >
+                  {formatMinutes(unallocatedMinutes)} unallocated
+                </Badge>
+                <SaveCurrentPlanButton slotCount={snapshot.slots.length} />
+              </div>
             }
           />
 
-          {snapshot.slots.length === 0 ? (
+          {snapshot.planSlots.length === 0 ? (
             <EmptyState
               icon={<Coffee />}
               title="Nothing planned yet"
@@ -323,66 +393,86 @@ export default async function BreaksPage({
             />
           ) : (
             <ul className="space-y-2">
-              {snapshot.slots.map((slot) => (
-                <li
-                  key={slot.id}
-                  className="rounded-xl border border-outline-variant bg-surface-container-lowest p-3"
-                >
-                  <div className="flex items-center gap-3">
-                    <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-surface-container-high">
-                      <Coffee className="size-4 text-primary" aria-hidden="true" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold text-on-surface">
-                        {formatTimeRange(
-                          slot.plannedStart,
-                          slot.plannedDurationMinutes,
-                          timeZone,
-                        )}
-                      </p>
-                      <p className="truncate text-xs text-on-surface-variant">
-                        {slot.note ?? `${slot.plannedDurationMinutes} minute break`}
-                      </p>
-                    </div>
-                    <Badge variant="neutral" size="md">
-                      {formatMinutes(slot.plannedDurationMinutes)}
-                    </Badge>
-                    <form action={deleteSlotAction}>
-                      <input type="hidden" name="id" value={slot.id} />
-                      <Button
-                        type="submit"
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label="Delete break slot"
-                      >
-                        <Trash2 aria-hidden="true" />
-                      </Button>
-                    </form>
-                  </div>
+              {snapshot.planSlots.map((slot) => {
+                const status = getPlanSlotStatus(slot, activeSlotId, now);
+                const session = sessionBySlotId.get(slot.id);
+                const actualMinutes =
+                  session?.status === "COMPLETED"
+                    ? (session.actualDurationMinutes ?? 0)
+                    : null;
+                const editable = slot.status === "PLANNED";
+                const subLabel =
+                  status === "ended"
+                    ? actualMinutes !== null
+                      ? `${formatMinutes(actualMinutes)} taken${slot.note ? ` · ${slot.note}` : ""}`
+                      : "Covered by previous break"
+                    : (slot.note ?? `${slot.plannedDurationMinutes} minute break`);
 
-                  <details className="group mt-2 rounded-lg bg-surface-container-low">
-                    <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3 py-2 text-xs font-semibold text-on-surface-variant [&::-webkit-details-marker]:hidden">
-                      <Pencil className="size-3.5" aria-hidden="true" />
-                      Edit slot
-                      <ChevronDown
-                        className="ml-auto size-3.5 transition-transform group-open:rotate-180"
-                        aria-hidden="true"
-                      />
-                    </summary>
-                    <div className="px-3 pb-3">
-                      <SlotForm
-                        compact
-                        slot={{
-                          id: slot.id,
-                          defaultTime: toTimeInput(slot.plannedStart, timeZone),
-                          duration: slot.plannedDurationMinutes,
-                          note: slot.note,
-                        }}
-                      />
+                return (
+                  <li
+                    key={slot.id}
+                    className="rounded-xl border border-outline-variant bg-surface-container-lowest p-3"
+                  >
+                    <div className="flex items-center gap-3">
+                      <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-surface-container-high">
+                        <Coffee className="size-4 text-primary" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-on-surface">
+                          {formatTimeRange(
+                            slot.plannedStart,
+                            slot.plannedDurationMinutes,
+                            timeZone,
+                          )}
+                        </p>
+                        <p className="truncate text-xs text-on-surface-variant">
+                          {subLabel}
+                        </p>
+                      </div>
+                      <Badge variant={planSlotStatusVariant[status]} size="md">
+                        {planSlotStatusLabel[status]}
+                      </Badge>
+                      {editable ? (
+                        <form action={deleteSlotAction}>
+                          <input type="hidden" name="id" value={slot.id} />
+                          <Button
+                            type="submit"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label="Delete break slot"
+                          >
+                            <Trash2 aria-hidden="true" />
+                          </Button>
+                        </form>
+                      ) : null}
                     </div>
-                  </details>
-                </li>
-              ))}
+
+                    {editable ? (
+                      <details className="group mt-2 rounded-lg bg-surface-container-low">
+                        <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3 py-2 text-xs font-semibold text-on-surface-variant [&::-webkit-details-marker]:hidden">
+                          <Pencil className="size-3.5" aria-hidden="true" />
+                          Edit slot
+                          <ChevronDown
+                            className="ml-auto size-3.5 transition-transform group-open:rotate-180"
+                            aria-hidden="true"
+                          />
+                        </summary>
+                        <div className="px-3 pb-3">
+                          <SlotForm
+                            compact
+                            slot={{
+                              id: slot.id,
+                              defaultTime: toTimeInput(slot.plannedStart, timeZone),
+                              duration: slot.plannedDurationMinutes,
+                              note: slot.note,
+                            }}
+                          />
+                        </div>
+                      </details>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
           )}
 
@@ -411,19 +501,41 @@ export default async function BreaksPage({
                 ? `Set by ${config.organizationName} through the ${config.policyName} policy. Company values are read-only for employees.`
                 : "You are tracking breaks personally. Company policies apply if you join an organization."}{" "}
               Today&apos;s usage is counted inside your selected shift and capped
-              by its duration.
+              by its duration. You can keep taking and planning breaks beyond the
+              allowance — extra time counts toward cycle exceeding.
             </p>
-            <Link
-              href="/profile"
-              className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
-            >
-              Break & privacy settings
-              <ArrowRight className="size-3.5" aria-hidden="true" />
-            </Link>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <Link
+                href="/profile"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+              >
+                Break & privacy settings
+                <ArrowRight className="size-3.5" aria-hidden="true" />
+              </Link>
+              <Link
+                href="/breaks/exceeding"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+              >
+                Cycle exceeding
+                <ArrowRight className="size-3.5" aria-hidden="true" />
+              </Link>
+            </div>
           </Card>
         </div>
 
         <div className="space-y-5">
+          <Card padding="lg" className="space-y-4">
+            <SectionHeading
+              title="Saved plans"
+              action={
+                <Badge variant="neutral" size="md">
+                  {savedPlans.length}
+                </Badge>
+              }
+            />
+            <SavedPlansList plans={savedPlans} />
+          </Card>
+
           <Card padding="lg" className="space-y-4">
             <SectionHeading
               title="Last 7 days"
@@ -492,7 +604,17 @@ export default async function BreaksPage({
                           : "—"}
                       </p>
                       <p className="text-xs text-on-surface-variant">
-                        {formatDayLabel(session.startedAt, timeZone)}
+                        {formatDayLabel(
+                          dayKeyToZonedDate(
+                            resolveShiftDayKey(
+                              session.startedAt,
+                              timeZone,
+                              shiftSchedule,
+                            ),
+                            timeZone,
+                          ),
+                          timeZone,
+                        )}
                       </p>
                     </div>
                     <Badge variant="success" size="md">
