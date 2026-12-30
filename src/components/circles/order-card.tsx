@@ -14,7 +14,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DoubleTabCard } from "@/components/ui/double-tab-card";
-import { formatMoney } from "@/lib/utils";
+import { cn, formatMoney } from "@/lib/utils";
 import {
   addOrderItemAction,
   completeOrderAction,
@@ -459,7 +459,8 @@ export function OrderCard({
 
   return (
     <DoubleTabCard
-      className={className}
+      className={cn("flex min-h-0 flex-col", className)}
+      bodyClassName="min-h-0 lg:flex-1 lg:overflow-y-auto"
       tone="accent"
       primaryTab={
         <>

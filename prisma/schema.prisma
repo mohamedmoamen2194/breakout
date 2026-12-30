@@ -173,6 +173,7 @@ model User {
   pollVotes               PollVote[]
   createdSummaries        GroupOrderSummary[]
   orderItems              GroupOrderItem[]
+  createdMenus            Menu[]                   @relation("MenuCreator")
   availabilities          Availability[]
   notifications           Notification[]
   notificationPreferences NotificationPreference[]
@@ -567,6 +568,7 @@ model GroupOrderSummary {
   id             String           @id @default(cuid())
   circleId       String
   createdById    String
+  menuId         String?
   status         GroupOrderStatus @default(DRAFT)
   currency       String           @default("USD")
   estimatedTotalCents Int?
@@ -577,9 +579,11 @@ model GroupOrderSummary {
 
   circle    Circle           @relation(fields: [circleId], references: [id], onDelete: Cascade)
   createdBy User             @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  menu      Menu?            @relation(fields: [menuId], references: [id], onDelete: SetNull)
   items     GroupOrderItem[]
 
   @@index([circleId])
+  @@index([menuId])
 }
 
 model GroupOrderItem {
@@ -592,6 +596,48 @@ model GroupOrderItem {
 
   summary GroupOrderSummary @relation(fields: [summaryId], references: [id], onDelete: Cascade)
   user    User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Menu {
+  id             String   @id @default(cuid())
+  name           String
+  restaurantName String?
+  currency       String   @default("USD")
+  createdById    String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  createdBy      User                @relation("MenuCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  sections       MenuSection[]
+  orderSummaries GroupOrderSummary[]
+
+  @@index([updatedAt])
+  @@index([createdById])
+}
+
+model MenuSection {
+  id        String @id @default(cuid())
+  menuId    String
+  title     String
+  sortOrder Int    @default(0)
+
+  menu  Menu       @relation(fields: [menuId], references: [id], onDelete: Cascade)
+  items MenuItem[]
+
+  @@index([menuId, sortOrder])
+}
+
+model MenuItem {
+  id          String  @id @default(cuid())
+  sectionId   String
+  name        String
+  description String?
+  priceCents  Int?
+  sortOrder   Int     @default(0)
+
+  section MenuSection @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+
+  @@index([sectionId, sortOrder])
 }
 
 model Availability {

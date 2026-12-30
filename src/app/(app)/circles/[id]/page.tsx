@@ -27,10 +27,56 @@ import {
   LeaveCircleButton,
 } from "@/components/circles/circle-management";
 import { OrderCard } from "@/components/circles/order-card";
+import { CircleMenuCard } from "@/components/menus/circle-menu-card";
 import type { ChatEntry } from "@/lib/chat-types";
+import type { MenuView } from "@/lib/menu-types";
 import { formatMoney } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Circle" };
+
+type MenuRecord = {
+  id: string;
+  name: string;
+  restaurantName: string | null;
+  currency: string;
+  updatedAt: Date;
+  createdBy: { id: string; displayName: string };
+  sections: Array<{
+    id: string;
+    title: string;
+    sortOrder: number;
+    items: Array<{
+      id: string;
+      name: string;
+      description: string | null;
+      priceCents: number | null;
+      sortOrder: number;
+    }>;
+  }>;
+};
+
+function toMenuView(menu: MenuRecord): MenuView {
+  return {
+    id: menu.id,
+    name: menu.name,
+    restaurantName: menu.restaurantName,
+    currency: menu.currency,
+    updatedAt: menu.updatedAt.toISOString(),
+    createdBy: menu.createdBy,
+    sections: menu.sections.map((section) => ({
+      id: section.id,
+      title: section.title,
+      sortOrder: section.sortOrder,
+      items: section.items.map((item) => ({
+        id: item.id,
+        name: item.name,
+        description: item.description,
+        priceCents: item.priceCents,
+        sortOrder: item.sortOrder,
+      })),
+    })),
+  };
+}
 
 const availabilityLabel = {
   AVAILABLE: "Available",
@@ -93,6 +139,7 @@ export default async function CircleDetailPage({
     polls,
     foodSuggestions,
     orderSummaries,
+    menusRaw,
     orgMembers,
     pendingRequests,
     availability,
@@ -148,6 +195,17 @@ export default async function CircleDetailPage({
       orderBy: { updatedAt: "desc" },
       take: 1,
       include: {
+        menu: {
+          include: {
+            createdBy: { select: { id: true, displayName: true } },
+            sections: {
+              orderBy: { sortOrder: "asc" },
+              include: {
+                items: { orderBy: { sortOrder: "asc" } },
+              },
+            },
+          },
+        },
         items: {
           orderBy: { label: "asc" },
           include: {
@@ -162,6 +220,19 @@ export default async function CircleDetailPage({
           },
         },
         createdBy: { select: { displayName: true } },
+      },
+    }),
+    db.menu.findMany({
+      orderBy: { updatedAt: "desc" },
+      take: 100,
+      include: {
+        createdBy: { select: { id: true, displayName: true } },
+        sections: {
+          orderBy: { sortOrder: "asc" },
+          include: {
+            items: { orderBy: { sortOrder: "asc" } },
+          },
+        },
       },
     }),
     isOwner && circleBase.organizationId
@@ -323,6 +394,12 @@ export default async function CircleDetailPage({
     unitPriceCents: item.unitPriceCents,
     addedBy: item.user,
   }));
+  let menus = menusRaw.map(toMenuView);
+  const selectedMenu =
+    order?.status === "DRAFT" && order.menu ? toMenuView(order.menu) : null;
+  if (selectedMenu && !menus.some((menu) => menu.id === selectedMenu.id)) {
+    menus = [selectedMenu, ...menus];
+  }
 
   return (
     <div className="space-y-6">
@@ -487,7 +564,7 @@ export default async function CircleDetailPage({
       )}
 
       <div className="flex flex-col gap-5 lg:grid lg:grid-cols-[1.5fr_1fr] lg:items-start">
-        <div className="contents lg:block lg:space-y-5">
+        <div className="contents lg:col-start-1 lg:flex lg:flex-col lg:gap-5">
           <CircleChat
             circleId={circle.id}
             me={{
@@ -501,7 +578,7 @@ export default async function CircleDetailPage({
             className="order-1"
           />
 
-          <Card padding="lg" className="order-3 space-y-3">
+          <Card padding="lg" className="order-4 space-y-3">
             <SectionHeading
               title="Members"
               action={
@@ -584,7 +661,7 @@ export default async function CircleDetailPage({
           </Card>
 
           {circle.foodSuggestions.length > 0 ? (
-            <Card padding="lg" className="order-4 space-y-3">
+            <Card padding="lg" className="order-5 space-y-3">
               <SectionHeading
                 title="Food ideas"
                 action={<Utensils className="size-4 text-on-surface-variant" />}
@@ -615,22 +692,33 @@ export default async function CircleDetailPage({
           ) : null}
         </div>
 
-        <div className="contents lg:block lg:space-y-5">
-          <OrderCard
-            circleId={circle.id}
-            summaryId={order?.id ?? null}
-            status={order?.status ?? "DRAFT"}
-            deliveryFeeCents={order?.deliveryFeeCents ?? null}
-            currency={order?.currency ?? "USD"}
-            contributions={orderContributions}
-            currentUser={{
-              id: user.id,
-              displayName: user.displayName,
-              avatarColor: user.avatarColor,
-              avatarUrl: user.avatarUrl,
-            }}
-            className="order-2"
-          />
+        <div className="contents lg:relative lg:col-start-2 lg:row-start-1 lg:block lg:self-stretch">
+          <div className="contents lg:absolute lg:inset-0 lg:flex lg:min-h-0 lg:flex-col lg:gap-5">
+            <OrderCard
+              circleId={circle.id}
+              summaryId={order?.id ?? null}
+              status={order?.status ?? "DRAFT"}
+              deliveryFeeCents={order?.deliveryFeeCents ?? null}
+              currency={order?.currency ?? "USD"}
+              contributions={orderContributions}
+              currentUser={{
+                id: user.id,
+                displayName: user.displayName,
+                avatarColor: user.avatarColor,
+                avatarUrl: user.avatarUrl,
+              }}
+              className="order-2 min-h-0"
+            />
+            <CircleMenuCard
+              circleId={circle.id}
+              currentUserId={user.id}
+              orderStatus={order?.status ?? "DRAFT"}
+              selectedMenu={selectedMenu}
+              menus={menus}
+              defaultCurrency={order?.currency ?? "USD"}
+              className="order-3"
+            />
+          </div>
         </div>
       </div>
     </div>
