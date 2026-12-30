@@ -315,8 +315,9 @@ export default async function CircleDetailPage({
   }
 
   const order = circle.orderSummaries[0] ?? null;
-  const orderItems = (order?.items ?? []).map((item) => ({
+  const orderContributions = (order?.items ?? []).map((item) => ({
     id: item.id,
+    userId: item.userId,
     label: item.label,
     quantity: item.quantity,
     unitPriceCents: item.unitPriceCents,
@@ -621,7 +622,13 @@ export default async function CircleDetailPage({
             status={order?.status ?? "DRAFT"}
             deliveryFeeCents={order?.deliveryFeeCents ?? null}
             currency={order?.currency ?? "USD"}
-            items={orderItems}
+            contributions={orderContributions}
+            currentUser={{
+              id: user.id,
+              displayName: user.displayName,
+              avatarColor: user.avatarColor,
+              avatarUrl: user.avatarUrl,
+            }}
             className="order-2"
           />
         </div>

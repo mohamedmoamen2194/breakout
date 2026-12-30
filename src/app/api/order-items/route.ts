@@ -6,7 +6,8 @@ import { getSession } from "@/lib/auth/session";
 
 const bodySchema = z
   .object({
-    itemId: z.string().min(1),
+    summaryId: z.string().min(1),
+    label: z.string().trim().min(1).max(80),
     delta: z
       .number()
       .int()
@@ -27,35 +28,19 @@ const bodySchema = z
     { message: "delta or unitPriceCents is required" },
   );
 
-async function loadMemberItem(itemId: string, userId: string) {
-  const item = await db.groupOrderItem.findUnique({
-    where: { id: itemId },
-    select: {
-      id: true,
-      summary: {
-        select: {
-          status: true,
-          circle: {
-            select: {
-              memberships: {
-                where: { userId, status: "ACTIVE" },
-                select: { id: true },
-              },
-            },
-          },
+async function loadDraftSummary(summaryId: string, userId: string) {
+  return db.groupOrderSummary.findFirst({
+    where: {
+      id: summaryId,
+      status: "DRAFT",
+      circle: {
+        memberships: {
+          some: { userId, status: "ACTIVE" },
         },
       },
     },
+    select: { id: true },
   });
-
-  if (
-    !item ||
-    item.summary.circle.memberships.length === 0 ||
-    item.summary.status !== "DRAFT"
-  ) {
-    return null;
-  }
-  return item;
 }
 
 export async function PATCH(request: Request) {
@@ -69,14 +54,22 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: "bad request" }, { status: 400 });
   }
 
-  const item = await loadMemberItem(parsed.data.itemId, session.userId);
-  if (!item) {
+  const summary = await loadDraftSummary(
+    parsed.data.summaryId,
+    session.userId,
+  );
+  if (!summary) {
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
 
+  const labelFilter = {
+    equals: parsed.data.label,
+    mode: "insensitive" as const,
+  };
+
   if (parsed.data.unitPriceCents !== undefined) {
-    await db.groupOrderItem.update({
-      where: { id: item.id },
+    await db.groupOrderItem.updateMany({
+      where: { summaryId: summary.id, label: labelFilter },
       data: { unitPriceCents: parsed.data.unitPriceCents },
     });
   }
@@ -86,20 +79,66 @@ export async function PATCH(request: Request) {
   }
 
   if (parsed.data.delta > 0) {
-    await db.groupOrderItem.updateMany({
-      where: { id: item.id, quantity: { lt: 99 } },
-      data: { quantity: { increment: 1 } },
+    const existing = await db.groupOrderItem.findFirst({
+      where: {
+        summaryId: summary.id,
+        userId: session.userId,
+        label: labelFilter,
+      },
+      orderBy: { id: "asc" },
+      select: { id: true, quantity: true },
     });
+
+    if (existing) {
+      await db.groupOrderItem.updateMany({
+        where: { id: existing.id, quantity: { lt: 99 } },
+        data: { quantity: { increment: 1 } },
+      });
+    } else {
+      const anyItem = await db.groupOrderItem.findFirst({
+        where: { summaryId: summary.id, label: labelFilter },
+        orderBy: { id: "asc" },
+        select: { label: true, unitPriceCents: true },
+      });
+
+      await db.groupOrderItem.create({
+        data: {
+          summaryId: summary.id,
+          userId: session.userId,
+          label: anyItem?.label ?? parsed.data.label,
+          quantity: 1,
+          unitPriceCents: anyItem?.unitPriceCents ?? null,
+        },
+      });
+    }
+
     return NextResponse.json({ ok: true });
   }
 
-  const decremented = await db.groupOrderItem.updateMany({
-    where: { id: item.id, quantity: { gt: 1 } },
-    data: { quantity: { decrement: 1 } },
+  const mine = await db.groupOrderItem.findFirst({
+    where: {
+      summaryId: summary.id,
+      userId: session.userId,
+      label: labelFilter,
+    },
+    orderBy: { id: "asc" },
+    select: { id: true, quantity: true },
   });
-  if (decremented.count === 0) {
-    await db.groupOrderItem.deleteMany({ where: { id: item.id, quantity: 1 } });
+  if (!mine) {
+    return NextResponse.json({ error: "not found" }, { status: 404 });
   }
+
+  if (mine.quantity > 1) {
+    await db.groupOrderItem.update({
+      where: { id: mine.id },
+      data: { quantity: { decrement: 1 } },
+    });
+  } else {
+    await db.groupOrderItem.delete({
+      where: { id: mine.id },
+    });
+  }
+
   return NextResponse.json({ ok: true });
 }
 
@@ -110,17 +149,33 @@ export async function DELETE(request: Request) {
   }
 
   const parsed = z
-    .object({ itemId: z.string().min(1) })
+    .object({
+      summaryId: z.string().min(1),
+      label: z.string().trim().min(1).max(80),
+    })
     .safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json({ error: "bad request" }, { status: 400 });
   }
 
-  const item = await loadMemberItem(parsed.data.itemId, session.userId);
-  if (!item) {
+  const summary = await loadDraftSummary(
+    parsed.data.summaryId,
+    session.userId,
+  );
+  if (!summary) {
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
 
-  await db.groupOrderItem.deleteMany({ where: { id: item.id } });
+  await db.groupOrderItem.deleteMany({
+    where: {
+      summaryId: summary.id,
+      userId: session.userId,
+      label: {
+        equals: parsed.data.label,
+        mode: "insensitive",
+      },
+    },
+  });
+
   return NextResponse.json({ ok: true });
 }

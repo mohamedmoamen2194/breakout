@@ -8,10 +8,12 @@ import { notifyCircleMembers } from "@/lib/notification-service";
 
 export type OrderItemDto = {
   id: string;
+  userId: string;
   label: string;
   quantity: number;
   unitPriceCents: number | null;
   addedBy: {
+    id: string;
     displayName: string;
     avatarColor: string | null;
     avatarUrl: string | null;
@@ -31,6 +33,7 @@ export type CompleteOrderActionState = {
 };
 
 const itemUserSelect = {
+  id: true,
   displayName: true,
   avatarColor: true,
   avatarUrl: true,
@@ -139,16 +142,28 @@ export async function addOrderItemAction(
       },
     }));
 
-  const existing = await db.groupOrderItem.findFirst({
+  const existingLabel = await db.groupOrderItem.findFirst({
     where: {
       summaryId: summary.id,
       label: { equals: parsed.data.label, mode: "insensitive" },
     },
+    orderBy: { id: "asc" },
+  });
+  const canonicalLabel = existingLabel?.label ?? parsed.data.label;
+  const unitPriceCents = price.cents ?? existingLabel?.unitPriceCents ?? null;
+
+  const existingForUser = await db.groupOrderItem.findFirst({
+    where: {
+      summaryId: summary.id,
+      userId: user.id,
+      label: { equals: canonicalLabel, mode: "insensitive" },
+    },
+    orderBy: { id: "asc" },
   });
 
-  const saved = existing
+  const saved = existingForUser
     ? await db.groupOrderItem.update({
-        where: { id: existing.id },
+        where: { id: existingForUser.id },
         data: {
           quantity: { increment: 1 },
           ...(price.cents !== null ? { unitPriceCents: price.cents } : {}),
@@ -159,12 +174,23 @@ export async function addOrderItemAction(
         data: {
           summaryId: summary.id,
           userId: user.id,
-          label: parsed.data.label,
+          label: canonicalLabel,
           quantity: 1,
-          unitPriceCents: price.cents,
+          unitPriceCents,
         },
         include: { user: { select: itemUserSelect } },
       });
+
+  if (price.cents !== null) {
+    await db.groupOrderItem.updateMany({
+      where: {
+        summaryId: summary.id,
+        label: { equals: canonicalLabel, mode: "insensitive" },
+        id: { not: saved.id },
+      },
+      data: { unitPriceCents: price.cents },
+    });
+  }
 
   await notifyCircleMembers({
     circleId: parsed.data.circleId,
@@ -186,6 +212,7 @@ export async function addOrderItemAction(
     addedAt: Date.now(),
     item: {
       id: saved.id,
+      userId: saved.userId,
       label: saved.label,
       quantity: saved.quantity,
       unitPriceCents: saved.unitPriceCents,
@@ -302,4 +329,40 @@ export async function completeOrderAction(
   revalidatePath("/activity");
 
   return { error: null, orderedAt: Date.now() };
+}
+
+export async function startNewOrderAction(formData: FormData): Promise<void> {
+  const user = await requireUser();
+  const circleId = formData.get("circleId");
+
+  if (typeof circleId !== "string" || !circleId) return;
+
+  const membership = await requireMembership(user.id, circleId);
+  if (!membership) return;
+
+  const existingDraft = await db.groupOrderSummary.findFirst({
+    where: { circleId, status: "DRAFT" },
+    orderBy: { updatedAt: "desc" },
+    select: { id: true },
+  });
+
+  if (existingDraft) {
+    await db.groupOrderSummary.update({
+      where: { id: existingDraft.id },
+      data: { updatedAt: new Date() },
+    });
+  } else {
+    await db.groupOrderSummary.create({
+      data: {
+        circleId,
+        createdById: user.id,
+        status: "DRAFT",
+      },
+    });
+  }
+
+  revalidatePath(`/circles/${circleId}`);
+  revalidatePath("/circles");
+  revalidatePath("/home");
+  revalidatePath("/activity");
 }

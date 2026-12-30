@@ -10,6 +10,7 @@ import {
   ShoppingBag,
   Trash2,
 } from "lucide-react";
+import { Avatar } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DoubleTabCard } from "@/components/ui/double-tab-card";
@@ -17,21 +18,50 @@ import { formatMoney } from "@/lib/utils";
 import {
   addOrderItemAction,
   completeOrderAction,
+  startNewOrderAction,
   updateOrderDeliveryFeeAction,
   type CompleteOrderActionState,
   type OrderActionState,
 } from "@/lib/actions/orders";
 
-type OrderItemView = {
+type OrderPerson = {
   id: string;
+  displayName: string;
+  avatarColor: string | null;
+  avatarUrl: string | null;
+};
+
+type OrderContributionView = {
+  id: string;
+  userId: string;
   label: string;
   quantity: number;
   unitPriceCents: number | null;
-  addedBy: {
-    displayName: string;
-    avatarColor: string | null;
-    avatarUrl: string | null;
-  };
+  addedBy: OrderPerson;
+};
+
+type OrderItemView = {
+  key: string;
+  label: string;
+  quantity: number;
+  unitPriceCents: number | null;
+  contributions: OrderContributionView[];
+};
+
+type ReceiptLine = {
+  key: string;
+  label: string;
+  quantity: number;
+  unitPriceCents: number | null;
+};
+
+type UserReceipt = {
+  userId: string;
+  person: OrderPerson;
+  items: ReceiptLine[];
+  itemsTotalCents: number;
+  deliveryShareCents: number;
+  totalDueCents: number;
 };
 
 const addInitialState: OrderActionState = {
@@ -74,13 +104,131 @@ function currencySymbol(currency: string): string {
   }
 }
 
+function labelKey(label: string): string {
+  return label.trim().toLowerCase();
+}
+
+function groupContributions(
+  contributions: OrderContributionView[],
+): OrderItemView[] {
+  const groups = new Map<string, OrderItemView>();
+
+  for (const contribution of contributions) {
+    const key = labelKey(contribution.label);
+    const existing = groups.get(key);
+    if (existing) {
+      existing.quantity += contribution.quantity;
+      existing.contributions.push(contribution);
+      if (existing.unitPriceCents == null) {
+        existing.unitPriceCents = contribution.unitPriceCents;
+      }
+    } else {
+      groups.set(key, {
+        key,
+        label: contribution.label,
+        quantity: contribution.quantity,
+        unitPriceCents: contribution.unitPriceCents,
+        contributions: [contribution],
+      });
+    }
+  }
+
+  const items = Array.from(groups.values());
+  for (const item of items) {
+    item.contributions.sort(
+      (a, b) =>
+        a.addedBy.displayName.localeCompare(b.addedBy.displayName) ||
+        a.userId.localeCompare(b.userId),
+    );
+  }
+  return items.sort((a, b) => a.label.localeCompare(b.label));
+}
+
+function buildUserReceipts(
+  items: OrderItemView[],
+  deliveryFeeCents: number,
+): UserReceipt[] {
+  const users = new Map<
+    string,
+    { person: OrderPerson; lines: Map<string, ReceiptLine> }
+  >();
+
+  for (const item of items) {
+    for (const contribution of item.contributions) {
+      let entry = users.get(contribution.userId);
+      if (!entry) {
+        entry = {
+          person: contribution.addedBy,
+          lines: new Map(),
+        };
+        users.set(contribution.userId, entry);
+      }
+
+      const price =
+        contribution.unitPriceCents ?? item.unitPriceCents ?? null;
+      const existing = entry.lines.get(item.key);
+      if (existing) {
+        existing.quantity += contribution.quantity;
+        if (existing.unitPriceCents == null) existing.unitPriceCents = price;
+      } else {
+        entry.lines.set(item.key, {
+          key: item.key,
+          label: item.label,
+          quantity: contribution.quantity,
+          unitPriceCents: price,
+        });
+      }
+    }
+  }
+
+  const receipts: UserReceipt[] = Array.from(users.values()).map(
+    ({ person, lines }) => {
+      const receiptItems = Array.from(lines.values()).sort((a, b) =>
+        a.label.localeCompare(b.label),
+      );
+      const itemsTotalCents = receiptItems.reduce(
+        (total, item) =>
+          total + (item.unitPriceCents ?? 0) * item.quantity,
+        0,
+      );
+      return {
+        userId: person.id,
+        person,
+        items: receiptItems,
+        itemsTotalCents,
+        deliveryShareCents: 0,
+        totalDueCents: itemsTotalCents,
+      };
+    },
+  );
+
+  receipts.sort(
+    (a, b) =>
+      a.person.displayName.localeCompare(b.person.displayName) ||
+      a.userId.localeCompare(b.userId),
+  );
+
+  if (receipts.length > 0 && deliveryFeeCents > 0) {
+    const baseShare = Math.floor(deliveryFeeCents / receipts.length);
+    const remainder = deliveryFeeCents % receipts.length;
+    receipts.forEach((receipt, index) => {
+      const share = baseShare + (index < remainder ? 1 : 0);
+      receipt.deliveryShareCents = share;
+      receipt.totalDueCents = receipt.itemsTotalCents + share;
+    });
+  }
+
+  return receipts;
+}
+
 export function OrderCard({
   circleId,
   summaryId: initialSummaryId = null,
   status: initialStatus = "DRAFT",
   deliveryFeeCents: initialDeliveryFeeCents = null,
   currency = "USD",
-  items: initialItems,
+  contributions: initialContributions,
+  currentUser,
   className,
 }: {
   circleId: string;
@@ -88,7 +236,8 @@ export function OrderCard({
   status?: "DRAFT" | "CONFIRMED";
   deliveryFeeCents?: number | null;
   currency?: string;
-  items: OrderItemView[];
+  contributions: OrderContributionView[];
+  currentUser: OrderPerson;
   className?: string;
 }) {
   const [state, action, pending] = useActionState(
@@ -99,20 +248,18 @@ export function OrderCard({
     completeOrderAction,
     completeInitialState,
   );
-  const [items, setItems] = useState(initialItems);
+  const [contributions, setContributions] = useState(initialContributions);
   const [summaryId, setSummaryId] = useState(initialSummaryId);
   const [deliveryFeeInput, setDeliveryFeeInput] = useState(
     centsToInput(initialDeliveryFeeCents),
   );
+  const [isOrdered, setIsOrdered] = useState(initialStatus === "CONFIRMED");
   const formRef = useRef<HTMLFormElement>(null);
   const router = useRouter();
 
-  const isOrdered =
-    initialStatus === "CONFIRMED" || completeState.orderedAt !== null;
-
   useEffect(() => {
-    setItems(initialItems);
-  }, [initialItems]);
+    setContributions(initialContributions);
+  }, [initialContributions]);
 
   useEffect(() => {
     setSummaryId(initialSummaryId);
@@ -123,24 +270,72 @@ export function OrderCard({
   }, [initialDeliveryFeeCents]);
 
   useEffect(() => {
+    setIsOrdered(initialStatus === "CONFIRMED");
+  }, [initialStatus, initialSummaryId]);
+
+  useEffect(() => {
+    if (completeState.orderedAt) setIsOrdered(true);
+  }, [completeState.orderedAt]);
+
+  useEffect(() => {
     if (!state.item) return;
     const item = state.item;
     if (state.summaryId) setSummaryId(state.summaryId);
-    setItems((current) => {
-      const exists = current.some((entry) => entry.id === item.id);
-      if (exists) {
-        return current.map((entry) => (entry.id === item.id ? item : entry));
+    setContributions((current) => {
+      const key = labelKey(item.label);
+      const byId = current.findIndex((entry) => entry.id === item.id);
+      if (byId >= 0) {
+        return current.map((entry) => {
+          if (entry.id === item.id) return item;
+          if (
+            labelKey(entry.label) === key &&
+            item.unitPriceCents !== null
+          ) {
+            return { ...entry, unitPriceCents: item.unitPriceCents };
+          }
+          return entry;
+        });
       }
-      return [...current, item];
+
+      const byOwner = current.findIndex(
+        (entry) =>
+          entry.userId === item.userId &&
+          labelKey(entry.label) === key,
+      );
+      if (byOwner >= 0) {
+        return current.map((entry, index) => {
+          if (index === byOwner) return item;
+          if (
+            labelKey(entry.label) === key &&
+            item.unitPriceCents !== null
+          ) {
+            return { ...entry, unitPriceCents: item.unitPriceCents };
+          }
+          return entry;
+        });
+      }
+
+      return [
+        ...current.map((entry) =>
+          labelKey(entry.label) === key && item.unitPriceCents !== null
+            ? { ...entry, unitPriceCents: item.unitPriceCents }
+            : entry,
+        ),
+        item,
+      ];
     });
     formRef.current?.reset();
   }, [state.item, state.summaryId]);
 
-  function persist(itemId: string, method: "PATCH" | "DELETE", body: object) {
+  function persist(method: "PATCH" | "DELETE", body: Record<string, unknown>) {
+    if (!summaryId) {
+      router.refresh();
+      return;
+    }
     void fetch("/api/order-items", {
       method,
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ summaryId, ...body }),
     })
       .then((response) => {
         if (!response.ok) throw new Error("order update failed");
@@ -152,20 +347,75 @@ export function OrderCard({
 
   function changeQuantity(item: OrderItemView, delta: 1 | -1) {
     if (isOrdered) return;
-    setItems((current) =>
-      current.flatMap((entry) => {
-        if (entry.id !== item.id) return [entry];
-        const quantity = Math.min(entry.quantity + delta, 99);
-        return quantity <= 0 ? [] : [{ ...entry, quantity }];
-      }),
+    const mine = item.contributions.find(
+      (entry) => entry.userId === currentUser.id,
     );
-    persist(item.id, "PATCH", { itemId: item.id, delta });
+    if (delta < 0 && (!mine || mine.quantity <= 0)) return;
+    if (delta > 0 && mine && mine.quantity >= 99) return;
+
+    setContributions((current) => {
+      if (delta > 0) {
+        const existing = current.find(
+          (entry) =>
+            entry.userId === currentUser.id &&
+            labelKey(entry.label) === item.key,
+        );
+        if (existing) {
+          return current.map((entry) =>
+            entry.id === existing.id
+              ? { ...entry, quantity: entry.quantity + 1 }
+              : entry,
+          );
+        }
+        return [
+          ...current,
+          {
+            id: `temp-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+            userId: currentUser.id,
+            label: item.label,
+            quantity: 1,
+            unitPriceCents: item.unitPriceCents,
+            addedBy: currentUser,
+          },
+        ];
+      }
+
+      const existing = current.find(
+        (entry) =>
+          entry.userId === currentUser.id &&
+          labelKey(entry.label) === item.key,
+      );
+      if (!existing) return current;
+      if (existing.quantity <= 1) {
+        return current.filter((entry) => entry.id !== existing.id);
+      }
+      return current.map((entry) =>
+        entry.id === existing.id
+          ? { ...entry, quantity: entry.quantity - 1 }
+          : entry,
+      );
+    });
+
+    persist("PATCH", { label: item.label, delta });
   }
 
-  function removeItem(item: OrderItemView) {
+  function removeMyContribution(item: OrderItemView) {
     if (isOrdered) return;
-    setItems((current) => current.filter((entry) => entry.id !== item.id));
-    persist(item.id, "DELETE", { itemId: item.id });
+    const hasMine = item.contributions.some(
+      (entry) => entry.userId === currentUser.id,
+    );
+    if (!hasMine) return;
+
+    setContributions((current) =>
+      current.filter(
+        (entry) =>
+          !(
+            entry.userId === currentUser.id &&
+            labelKey(entry.label) === item.key
+          ),
+      ),
+    );
+    persist("DELETE", { label: item.label });
   }
 
   function updateItemPrice(item: OrderItemView, input: HTMLInputElement) {
@@ -176,21 +426,24 @@ export function OrderCard({
       return;
     }
     if (priceCents === item.unitPriceCents) return;
-    setItems((current) =>
+
+    const key = item.key;
+    setContributions((current) =>
       current.map((entry) =>
-        entry.id === item.id
+        labelKey(entry.label) === key
           ? { ...entry, unitPriceCents: priceCents }
           : entry,
       ),
     );
-    persist(item.id, "PATCH", {
-      itemId: item.id,
-      unitPriceCents: priceCents,
-    });
+    persist("PATCH", { label: item.label, unitPriceCents: priceCents });
   }
 
-  const totalQuantity = items.reduce((total, item) => total + item.quantity, 0);
-  const subtotalCents = items.reduce(
+  const groupedItems = groupContributions(contributions);
+  const totalQuantity = groupedItems.reduce(
+    (total, item) => total + item.quantity,
+    0,
+  );
+  const subtotalCents = groupedItems.reduce(
     (total, item) => total + (item.unitPriceCents ?? 0) * item.quantity,
     0,
   );
@@ -198,7 +451,10 @@ export function OrderCard({
   const deliveryFeeCents =
     typeof parsedDeliveryFee === "number" ? parsedDeliveryFee : 0;
   const totalCents = subtotalCents + deliveryFeeCents;
-  const hasMissingPrices = items.some((item) => item.unitPriceCents === null);
+  const hasMissingPrices = groupedItems.some(
+    (item) => item.unitPriceCents === null,
+  );
+  const receipts = buildUserReceipts(groupedItems, deliveryFeeCents);
   const symbol = currencySymbol(currency);
 
   return (
@@ -214,14 +470,14 @@ export function OrderCard({
       secondaryTab={
         isOrdered
           ? "Ordered"
-          : `${items.length} ${items.length === 1 ? "item" : "items"} · ${totalQuantity} total`
+          : `${groupedItems.length} ${groupedItems.length === 1 ? "item" : "items"} · ${totalQuantity} total`
       }
     >
       <div className="flex items-start justify-between gap-2">
         <p className="text-[11px] leading-4 text-on-surface-variant">
           {isOrdered
             ? "This order has been marked as ordered."
-            : "Anyone in the circle can add items. Use + to order more of the same."}
+            : "Anyone can add items. Only you can remove what you added."}
         </p>
         {isOrdered ? (
           <Badge variant="success" size="sm" className="shrink-0">
@@ -230,122 +486,140 @@ export function OrderCard({
         ) : null}
       </div>
 
-      {items.length === 0 ? (
+      {groupedItems.length === 0 ? (
         <p className="py-4 text-center text-xs text-on-surface-variant">
           Nothing on the order yet. Add the first item below.
         </p>
       ) : (
         <ul className="mt-2 space-y-1.5">
-          {items.map((item) => (
-            <li
-              key={item.id}
-              className="rounded-lg bg-surface-container-low px-2.5 py-2"
-            >
-              <div className="flex items-start gap-2">
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-xs font-semibold text-on-surface">
-                    {item.label}
-                  </p>
-                  <p className="truncate text-[10px] text-on-surface-variant">
-                    Added by {item.addedBy.displayName.split(" ")[0]}
-                  </p>
-                </div>
-                {!isOrdered ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    className="size-6 shrink-0 text-on-surface-variant hover:text-error"
-                    aria-label={`Remove ${item.label}`}
-                    onClick={() => removeItem(item)}
-                  >
-                    <Trash2 aria-hidden="true" />
-                  </Button>
-                ) : null}
-              </div>
+          {groupedItems.map((item) => {
+            const mine = item.contributions.find(
+              (entry) => entry.userId === currentUser.id,
+            );
+            const myQuantity = mine?.quantity ?? 0;
+            const contributors = item.contributions
+              .map(
+                (entry) =>
+                  `${entry.addedBy.displayName} ×${entry.quantity}`,
+              )
+              .join(" · ");
 
-              <div className="mt-1.5 flex items-center justify-end gap-3">
-                <div className="flex min-w-0 items-center gap-1">
-                  {isOrdered ? (
-                    <span className="text-[11px] font-semibold tabular-nums text-on-surface">
-                      {item.unitPriceCents != null
-                        ? formatMoney(item.unitPriceCents, currency)
-                        : "No price"}
-                    </span>
-                  ) : (
-                    <>
-                      <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-on-surface-variant">
-                        Price
-                      </span>
-                      <span className="relative">
-                        <span
-                          className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-on-surface-variant"
-                          aria-hidden="true"
-                        >
-                          {symbol}
-                        </span>
-                        <input
-                          key={`${item.id}:${item.unitPriceCents ?? "none"}`}
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          inputMode="decimal"
-                          aria-label={`Price for ${item.label}`}
-                          placeholder="0.00"
-                          defaultValue={centsToInput(item.unitPriceCents)}
-                          onBlur={(event) =>
-                            updateItemPrice(item, event.currentTarget)
-                          }
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter") {
-                              event.preventDefault();
-                              event.currentTarget.blur();
-                            }
-                          }}
-                          className="h-7 w-[4.75rem] rounded-md border border-outline-variant bg-surface-container-lowest pl-4 pr-1.5 text-right text-[11px] font-semibold tabular-nums text-on-surface placeholder:text-on-surface-variant focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
-                        />
-                      </span>
-                    </>
-                  )}
-                </div>
-
-                <div className="flex shrink-0 items-center gap-0.5">
-                  {!isOrdered ? (
+            return (
+              <li
+                key={item.key}
+                className="rounded-lg bg-surface-container-low px-2.5 py-2"
+              >
+                <div className="flex items-start gap-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-semibold text-on-surface">
+                      {item.label}
+                    </p>
+                    <p className="truncate text-[10px] text-on-surface-variant">
+                      Added by {contributors}
+                    </p>
+                  </div>
+                  {!isOrdered && myQuantity > 0 ? (
                     <Button
                       type="button"
                       variant="ghost"
                       size="icon-sm"
-                      className="size-7"
-                      aria-label={`Remove one ${item.label}`}
-                      onClick={() => changeQuantity(item, -1)}
+                      className="size-6 shrink-0 text-on-surface-variant hover:text-error"
+                      aria-label={`Remove your ${myQuantity} ${item.label}`}
+                      title={`Remove your ${myQuantity} ${item.label}`}
+                      onClick={() => removeMyContribution(item)}
                     >
-                      <Minus aria-hidden="true" />
+                      <Trash2 aria-hidden="true" />
                     </Button>
-                  ) : null}
-                  <span className="w-6 text-center text-xs font-bold tabular-nums text-on-surface">
-                    {item.quantity}
-                  </span>
-                  {!isOrdered ? (
-                    <Button
-                      type="button"
-                      variant="soft"
-                      size="icon-sm"
-                      className="size-7"
-                      aria-label={`Order one more ${item.label}`}
-                      onClick={() => changeQuantity(item, 1)}
-                    >
-                      <Plus aria-hidden="true" />
-                    </Button>
-                  ) : null}
-                  {isOrdered && item.unitPriceCents != null ? (
-                    <span className="ml-1 text-[11px] font-semibold tabular-nums text-on-surface-variant">
-                      {formatMoney(item.unitPriceCents * item.quantity, currency)}
-                    </span>
                   ) : null}
                 </div>
-              </div>
-            </li>
-          ))}
+
+                <div className="mt-1.5 flex items-center justify-end gap-3">
+                  <div className="flex min-w-0 items-center gap-1">
+                    {isOrdered ? (
+                      <span className="text-[11px] font-semibold tabular-nums text-on-surface">
+                        {item.unitPriceCents != null
+                          ? formatMoney(item.unitPriceCents, currency)
+                          : "No price"}
+                      </span>
+                    ) : (
+                      <>
+                        <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-on-surface-variant">
+                          Price
+                        </span>
+                        <span className="relative">
+                          <span
+                            className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-on-surface-variant"
+                            aria-hidden="true"
+                          >
+                            {symbol}
+                          </span>
+                          <input
+                            key={`${item.key}:${item.unitPriceCents ?? "none"}`}
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            inputMode="decimal"
+                            aria-label={`Price for ${item.label}`}
+                            placeholder="0.00"
+                            defaultValue={centsToInput(item.unitPriceCents)}
+                            onBlur={(event) =>
+                              updateItemPrice(item, event.currentTarget)
+                            }
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                event.currentTarget.blur();
+                              }
+                            }}
+                            className="h-7 w-[4.75rem] rounded-md border border-outline-variant bg-surface-container-lowest pl-4 pr-1.5 text-right text-[11px] font-semibold tabular-nums text-on-surface placeholder:text-on-surface-variant focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+                          />
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    {!isOrdered ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        className="size-7"
+                        disabled={myQuantity === 0}
+                        aria-label={`Remove one of your ${item.label}`}
+                        onClick={() => changeQuantity(item, -1)}
+                      >
+                        <Minus aria-hidden="true" />
+                      </Button>
+                    ) : null}
+                    <span className="w-6 text-center text-xs font-bold tabular-nums text-on-surface">
+                      {item.quantity}
+                    </span>
+                    {!isOrdered ? (
+                      <Button
+                        type="button"
+                        variant="soft"
+                        size="icon-sm"
+                        className="size-7"
+                        aria-label={`Add one ${item.label} for yourself`}
+                        onClick={() => changeQuantity(item, 1)}
+                      >
+                        <Plus aria-hidden="true" />
+                      </Button>
+                    ) : null}
+                    {isOrdered && item.unitPriceCents != null ? (
+                      <span className="ml-1 text-[11px] font-semibold tabular-nums text-on-surface-variant">
+                        {formatMoney(
+                          item.unitPriceCents * item.quantity,
+                          currency,
+                        )}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
 
@@ -453,7 +727,7 @@ export function OrderCard({
         </form>
       ) : null}
 
-      {items.length > 0 || summaryId ? (
+      {groupedItems.length > 0 || summaryId ? (
         <div className="mt-2.5 space-y-1 rounded-lg bg-surface-container-low px-2.5 py-2 text-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="text-on-surface-variant">Items subtotal</span>
@@ -481,6 +755,81 @@ export function OrderCard({
         </div>
       ) : null}
 
+      {receipts.length > 0 ? (
+        <div className="mt-2.5 space-y-2 rounded-lg border border-outline-variant/70 bg-surface-container-lowest px-2.5 py-2">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[11px] font-semibold text-on-surface">
+              Receipt per person
+            </p>
+            <span className="text-[10px] text-on-surface-variant">
+              {receipts.length}{" "}
+              {receipts.length === 1 ? "person" : "people"} · delivery split
+              equally
+            </span>
+          </div>
+          <ul className="space-y-1.5">
+            {receipts.map((receipt) => (
+              <li
+                key={receipt.userId}
+                className="rounded-md bg-surface-container-low px-2 py-1.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <Avatar
+                      name={receipt.person.displayName}
+                      src={receipt.person.avatarUrl}
+                      color={receipt.person.avatarColor}
+                      size="xs"
+                    />
+                    <span className="truncate text-[11px] font-semibold text-on-surface">
+                      {receipt.person.displayName}
+                      {receipt.userId === currentUser.id ? " (you)" : ""}
+                    </span>
+                  </div>
+                  <span className="shrink-0 text-[11px] font-bold tabular-nums text-on-surface">
+                    {formatMoney(receipt.totalDueCents, currency)}
+                  </span>
+                </div>
+                <div className="mt-1 space-y-0.5">
+                  {receipt.items.map((line) => (
+                    <div
+                      key={line.key}
+                      className="flex items-center justify-between gap-2 text-[10px] text-on-surface-variant"
+                    >
+                      <span className="min-w-0 truncate">
+                        {line.label} ×{line.quantity}
+                      </span>
+                      <span className="shrink-0 tabular-nums">
+                        {line.unitPriceCents != null
+                          ? formatMoney(
+                              line.unitPriceCents * line.quantity,
+                              currency,
+                            )
+                          : "No price"}
+                      </span>
+                    </div>
+                  ))}
+                  {receipts.length > 1 ? (
+                    <div className="flex items-center justify-between gap-2 text-[10px] text-on-surface-variant">
+                      <span>Delivery share</span>
+                      <span className="shrink-0 tabular-nums">
+                        {formatMoney(receipt.deliveryShareCents, currency)}
+                      </span>
+                    </div>
+                  ) : null}
+                  <div className="flex items-center justify-between gap-2 border-t border-outline-variant/60 pt-0.5 text-[10px] font-semibold text-on-surface">
+                    <span>To pay</span>
+                    <span className="shrink-0 tabular-nums">
+                      {formatMoney(receipt.totalDueCents, currency)}
+                    </span>
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
       {!isOrdered ? (
         <form action={completeAction} className="mt-2.5 space-y-1.5">
           <input type="hidden" name="circleId" value={circleId} />
@@ -491,7 +840,9 @@ export function OrderCard({
             size="sm"
             variant="primary"
             className="w-full"
-            disabled={completePending || !summaryId || items.length === 0}
+            disabled={
+              completePending || !summaryId || groupedItems.length === 0
+            }
           >
             <CheckCircle2 aria-hidden="true" />
             {completePending ? "Completing..." : "Complete order"}
@@ -504,14 +855,23 @@ export function OrderCard({
           ) : null}
         </form>
       ) : (
-        <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-success-container bg-success-container/40 px-2.5 py-2">
-          <span className="flex items-center gap-1.5 text-xs font-semibold text-on-success-container">
-            <CheckCircle2 className="size-4" aria-hidden="true" />
-            Ordered
-          </span>
-          <span className="text-[10px] text-on-surface-variant">
-            Marked by a circle member
-          </span>
+        <div className="mt-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-success-container bg-success-container/40 px-2.5 py-2">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-on-success-container">
+              <CheckCircle2 className="size-4" aria-hidden="true" />
+              Ordered
+            </span>
+            <span className="text-[10px] text-on-surface-variant">
+              Marked by a circle member
+            </span>
+          </div>
+          <form action={startNewOrderAction}>
+            <input type="hidden" name="circleId" value={circleId} />
+            <Button type="submit" size="sm" variant="primary" className="w-full">
+              <Plus aria-hidden="true" />
+              New order
+            </Button>
+          </form>
         </div>
       )}
     </DoubleTabCard>
