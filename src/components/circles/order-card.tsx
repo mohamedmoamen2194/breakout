@@ -24,45 +24,15 @@ import {
   type OrderActionState,
 } from "@/lib/actions/orders";
 
-type OrderPerson = {
-  id: string;
-  displayName: string;
-  avatarColor: string | null;
-  avatarUrl: string | null;
-};
-
-type OrderContributionView = {
-  id: string;
-  userId: string;
-  label: string;
-  quantity: number;
-  unitPriceCents: number | null;
-  addedBy: OrderPerson;
-};
-
-type OrderItemView = {
-  key: string;
-  label: string;
-  quantity: number;
-  unitPriceCents: number | null;
-  contributions: OrderContributionView[];
-};
-
-type ReceiptLine = {
-  key: string;
-  label: string;
-  quantity: number;
-  unitPriceCents: number | null;
-};
-
-type UserReceipt = {
-  userId: string;
-  person: OrderPerson;
-  items: ReceiptLine[];
-  itemsTotalCents: number;
-  deliveryShareCents: number;
-  totalDueCents: number;
-};
+import {
+  buildUserReceipts,
+  currencySymbol,
+  groupContributions,
+  labelKey,
+  type OrderContributionView,
+  type OrderItemView,
+  type OrderPerson,
+} from "@/lib/order-utils";
 
 const addInitialState: OrderActionState = {
   error: null,
@@ -74,6 +44,7 @@ const addInitialState: OrderActionState = {
 const completeInitialState: CompleteOrderActionState = {
   error: null,
   orderedAt: null,
+  graceEndsAt: null,
 };
 
 function centsToInput(cents: number | null): string {
@@ -89,142 +60,11 @@ function inputToCents(raw: string): number | null | "invalid" {
   return cents > 100_000_000 ? "invalid" : cents;
 }
 
-function currencySymbol(currency: string): string {
-  try {
-    const symbol = new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency,
-      currencyDisplay: "narrowSymbol",
-    })
-      .formatToParts(0)
-      .find((part) => part.type === "currency")?.value;
-    return symbol ?? currency;
-  } catch {
-    return currency;
-  }
-}
-
-function labelKey(label: string): string {
-  return label.trim().toLowerCase();
-}
-
-function groupContributions(
-  contributions: OrderContributionView[],
-): OrderItemView[] {
-  const groups = new Map<string, OrderItemView>();
-
-  for (const contribution of contributions) {
-    const key = labelKey(contribution.label);
-    const existing = groups.get(key);
-    if (existing) {
-      existing.quantity += contribution.quantity;
-      existing.contributions.push(contribution);
-      if (existing.unitPriceCents == null) {
-        existing.unitPriceCents = contribution.unitPriceCents;
-      }
-    } else {
-      groups.set(key, {
-        key,
-        label: contribution.label,
-        quantity: contribution.quantity,
-        unitPriceCents: contribution.unitPriceCents,
-        contributions: [contribution],
-      });
-    }
-  }
-
-  const items = Array.from(groups.values());
-  for (const item of items) {
-    item.contributions.sort(
-      (a, b) =>
-        a.addedBy.displayName.localeCompare(b.addedBy.displayName) ||
-        a.userId.localeCompare(b.userId),
-    );
-  }
-  return items.sort((a, b) => a.label.localeCompare(b.label));
-}
-
-function buildUserReceipts(
-  items: OrderItemView[],
-  deliveryFeeCents: number,
-): UserReceipt[] {
-  const users = new Map<
-    string,
-    { person: OrderPerson; lines: Map<string, ReceiptLine> }
-  >();
-
-  for (const item of items) {
-    for (const contribution of item.contributions) {
-      let entry = users.get(contribution.userId);
-      if (!entry) {
-        entry = {
-          person: contribution.addedBy,
-          lines: new Map(),
-        };
-        users.set(contribution.userId, entry);
-      }
-
-      const price =
-        contribution.unitPriceCents ?? item.unitPriceCents ?? null;
-      const existing = entry.lines.get(item.key);
-      if (existing) {
-        existing.quantity += contribution.quantity;
-        if (existing.unitPriceCents == null) existing.unitPriceCents = price;
-      } else {
-        entry.lines.set(item.key, {
-          key: item.key,
-          label: item.label,
-          quantity: contribution.quantity,
-          unitPriceCents: price,
-        });
-      }
-    }
-  }
-
-  const receipts: UserReceipt[] = Array.from(users.values()).map(
-    ({ person, lines }) => {
-      const receiptItems = Array.from(lines.values()).sort((a, b) =>
-        a.label.localeCompare(b.label),
-      );
-      const itemsTotalCents = receiptItems.reduce(
-        (total, item) =>
-          total + (item.unitPriceCents ?? 0) * item.quantity,
-        0,
-      );
-      return {
-        userId: person.id,
-        person,
-        items: receiptItems,
-        itemsTotalCents,
-        deliveryShareCents: 0,
-        totalDueCents: itemsTotalCents,
-      };
-    },
-  );
-
-  receipts.sort(
-    (a, b) =>
-      a.person.displayName.localeCompare(b.person.displayName) ||
-      a.userId.localeCompare(b.userId),
-  );
-
-  if (receipts.length > 0 && deliveryFeeCents > 0) {
-    const baseShare = Math.floor(deliveryFeeCents / receipts.length);
-    const remainder = deliveryFeeCents % receipts.length;
-    receipts.forEach((receipt, index) => {
-      const share = baseShare + (index < remainder ? 1 : 0);
-      receipt.deliveryShareCents = share;
-      receipt.totalDueCents = receipt.itemsTotalCents + share;
-    });
-  }
-
-  return receipts;
-}
-
 export function OrderCard({
   circleId,
   summaryId: initialSummaryId = null,
   status: initialStatus = "DRAFT",
+  graceEndsAt: initialGraceEndsAt = null,
   deliveryFeeCents: initialDeliveryFeeCents = null,
   currency = "USD",
   contributions: initialContributions,
@@ -234,6 +74,7 @@ export function OrderCard({
   circleId: string;
   summaryId?: string | null;
   status?: "DRAFT" | "CONFIRMED";
+  graceEndsAt?: string | null;
   deliveryFeeCents?: number | null;
   currency?: string;
   contributions: OrderContributionView[];
@@ -253,9 +94,20 @@ export function OrderCard({
   const [deliveryFeeInput, setDeliveryFeeInput] = useState(
     centsToInput(initialDeliveryFeeCents),
   );
-  const [isOrdered, setIsOrdered] = useState(initialStatus === "CONFIRMED");
+  const [isConfirmed, setIsConfirmed] = useState(
+    initialStatus === "CONFIRMED",
+  );
+  const [graceEndsAt, setGraceEndsAt] = useState<string | null>(
+    initialGraceEndsAt,
+  );
+  const [now, setNow] = useState(() => Date.now());
+  const wasLockedRef = useRef<boolean | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const router = useRouter();
+  const graceUntilMs = graceEndsAt ? new Date(graceEndsAt).getTime() : null;
+  const inGrace =
+    isConfirmed && graceUntilMs !== null && graceUntilMs > now;
+  const isLocked = isConfirmed && !inGrace;
 
   useEffect(() => {
     setContributions(initialContributions);
@@ -270,12 +122,39 @@ export function OrderCard({
   }, [initialDeliveryFeeCents]);
 
   useEffect(() => {
-    setIsOrdered(initialStatus === "CONFIRMED");
-  }, [initialStatus, initialSummaryId]);
+    setIsConfirmed(initialStatus === "CONFIRMED");
+    setGraceEndsAt(initialGraceEndsAt);
+    setNow(Date.now());
+  }, [initialStatus, initialSummaryId, initialGraceEndsAt]);
 
   useEffect(() => {
-    if (completeState.orderedAt) setIsOrdered(true);
-  }, [completeState.orderedAt]);
+    if (!completeState.orderedAt) return;
+    setIsConfirmed(true);
+    setGraceEndsAt(completeState.graceEndsAt);
+    setNow(Date.now());
+  }, [completeState.orderedAt, completeState.graceEndsAt]);
+
+  useEffect(() => {
+    if (!isConfirmed || graceUntilMs === null) return;
+    if (graceUntilMs <= Date.now()) return;
+    const interval = window.setInterval(() => {
+      const next = Date.now();
+      setNow(next);
+      if (next >= graceUntilMs) window.clearInterval(interval);
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [isConfirmed, graceUntilMs]);
+
+  useEffect(() => {
+    if (wasLockedRef.current === null) {
+      wasLockedRef.current = isLocked;
+      return;
+    }
+    if (isLocked && !wasLockedRef.current) {
+      router.refresh();
+    }
+    wasLockedRef.current = isLocked;
+  }, [isLocked, router]);
 
   useEffect(() => {
     if (!state.item) return;
@@ -346,7 +225,7 @@ export function OrderCard({
   }
 
   function changeQuantity(item: OrderItemView, delta: 1 | -1) {
-    if (isOrdered) return;
+    if (isLocked) return;
     const mine = item.contributions.find(
       (entry) => entry.userId === currentUser.id,
     );
@@ -400,7 +279,7 @@ export function OrderCard({
   }
 
   function removeMyContribution(item: OrderItemView) {
-    if (isOrdered) return;
+    if (isLocked) return;
     const hasMine = item.contributions.some(
       (entry) => entry.userId === currentUser.id,
     );
@@ -419,7 +298,7 @@ export function OrderCard({
   }
 
   function updateItemPrice(item: OrderItemView, input: HTMLInputElement) {
-    if (isOrdered) return;
+    if (isLocked) return;
     const priceCents = inputToCents(input.value);
     if (priceCents === "invalid") {
       input.value = centsToInput(item.unitPriceCents);
@@ -456,6 +335,13 @@ export function OrderCard({
   );
   const receipts = buildUserReceipts(groupedItems, deliveryFeeCents);
   const symbol = currencySymbol(currency);
+  const graceSecondsLeft =
+    inGrace && graceUntilMs
+      ? Math.max(0, Math.ceil((graceUntilMs - now) / 1000))
+      : 0;
+  const graceCountdown = `${Math.floor(graceSecondsLeft / 60)}:${String(
+    graceSecondsLeft % 60,
+  ).padStart(2, "0")}`;
 
   return (
     <DoubleTabCard
@@ -469,20 +355,28 @@ export function OrderCard({
         </>
       }
       secondaryTab={
-        isOrdered
-          ? "Ordered"
-          : `${groupedItems.length} ${groupedItems.length === 1 ? "item" : "items"} · ${totalQuantity} total`
+        isLocked
+          ? "Done"
+          : inGrace
+            ? `Editing · ${graceCountdown}`
+            : `${groupedItems.length} ${groupedItems.length === 1 ? "item" : "items"} · ${totalQuantity} total`
       }
     >
       <div className="flex items-start justify-between gap-2">
         <p className="text-[11px] leading-4 text-on-surface-variant">
-          {isOrdered
-            ? "This order has been marked as ordered."
-            : "Anyone can add items. Only you can remove what you added."}
+          {isLocked
+            ? "This order is done."
+            : inGrace
+              ? `Order completed. You can still edit for ${graceCountdown}.`
+              : "Anyone can add items. Only you can remove what you added."}
         </p>
-        {isOrdered ? (
+        {isLocked ? (
           <Badge variant="success" size="sm" className="shrink-0">
-            Ordered
+            Done
+          </Badge>
+        ) : inGrace ? (
+          <Badge variant="warning" size="sm" className="shrink-0">
+            Editing · {graceCountdown}
           </Badge>
         ) : null}
       </div>
@@ -519,7 +413,7 @@ export function OrderCard({
                       Added by {contributors}
                     </p>
                   </div>
-                  {!isOrdered && myQuantity > 0 ? (
+                  {!isLocked && myQuantity > 0 ? (
                     <Button
                       type="button"
                       variant="ghost"
@@ -536,7 +430,7 @@ export function OrderCard({
 
                 <div className="mt-1.5 flex items-center justify-end gap-3">
                   <div className="flex min-w-0 items-center gap-1">
-                    {isOrdered ? (
+                    {isLocked ? (
                       <span className="text-[11px] font-semibold tabular-nums text-on-surface">
                         {item.unitPriceCents != null
                           ? formatMoney(item.unitPriceCents, currency)
@@ -580,7 +474,7 @@ export function OrderCard({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-0.5">
-                    {!isOrdered ? (
+                    {!isLocked ? (
                       <Button
                         type="button"
                         variant="ghost"
@@ -596,7 +490,7 @@ export function OrderCard({
                     <span className="w-6 text-center text-xs font-bold tabular-nums text-on-surface">
                       {item.quantity}
                     </span>
-                    {!isOrdered ? (
+                    {!isLocked ? (
                       <Button
                         type="button"
                         variant="soft"
@@ -608,7 +502,7 @@ export function OrderCard({
                         <Plus aria-hidden="true" />
                       </Button>
                     ) : null}
-                    {isOrdered && item.unitPriceCents != null ? (
+                    {isLocked && item.unitPriceCents != null ? (
                       <span className="ml-1 text-[11px] font-semibold tabular-nums text-on-surface-variant">
                         {formatMoney(
                           item.unitPriceCents * item.quantity,
@@ -624,7 +518,7 @@ export function OrderCard({
         </ul>
       )}
 
-      {!isOrdered ? (
+      {!isLocked ? (
         <form ref={formRef} action={action} className="mt-2.5 space-y-1.5">
           <input type="hidden" name="circleId" value={circleId} />
           <div className="flex items-center gap-1.5">
@@ -710,11 +604,11 @@ export function OrderCard({
                 placeholder="0.00"
                 value={deliveryFeeInput}
                 onChange={(event) => setDeliveryFeeInput(event.target.value)}
-                disabled={isOrdered}
+                disabled={isLocked}
                 className="h-8 w-full rounded-md border border-outline-variant bg-surface-container-lowest pl-5 pr-2 text-right text-xs font-semibold tabular-nums text-on-surface placeholder:text-on-surface-variant focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-default disabled:opacity-60"
               />
             </div>
-            {!isOrdered ? (
+            {!isLocked ? (
               <Button
                 type="submit"
                 size="sm"
@@ -831,7 +725,43 @@ export function OrderCard({
         </div>
       ) : null}
 
-      {!isOrdered ? (
+      {isConfirmed ? (
+        isLocked ? (
+          <div className="mt-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-success-container bg-success-container/40 px-2.5 py-2">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-on-success-container">
+                <CheckCircle2 className="size-4" aria-hidden="true" />
+                Done
+              </span>
+              <span className="text-[10px] text-on-surface-variant">
+                Order is locked
+              </span>
+            </div>
+            <form action={startNewOrderAction}>
+              <input type="hidden" name="circleId" value={circleId} />
+              <Button
+                type="submit"
+                size="sm"
+                variant="primary"
+                className="w-full"
+              >
+                <Plus aria-hidden="true" />
+                New order
+              </Button>
+            </form>
+          </div>
+        ) : (
+          <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-warning-container bg-warning-container/40 px-2.5 py-2">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-on-warning-container">
+              <CheckCircle2 className="size-4" aria-hidden="true" />
+              Editing window
+            </span>
+            <span className="text-sm font-bold tabular-nums text-on-warning-container">
+              {graceCountdown}
+            </span>
+          </div>
+        )
+      ) : (
         <form action={completeAction} className="mt-2.5 space-y-1.5">
           <input type="hidden" name="circleId" value={circleId} />
           <input type="hidden" name="summaryId" value={summaryId ?? ""} />
@@ -855,25 +785,6 @@ export function OrderCard({
             </p>
           ) : null}
         </form>
-      ) : (
-        <div className="mt-2.5 space-y-2">
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-success-container bg-success-container/40 px-2.5 py-2">
-            <span className="flex items-center gap-1.5 text-xs font-semibold text-on-success-container">
-              <CheckCircle2 className="size-4" aria-hidden="true" />
-              Ordered
-            </span>
-            <span className="text-[10px] text-on-surface-variant">
-              Marked by a circle member
-            </span>
-          </div>
-          <form action={startNewOrderAction}>
-            <input type="hidden" name="circleId" value={circleId} />
-            <Button type="submit" size="sm" variant="primary" className="w-full">
-              <Plus aria-hidden="true" />
-              New order
-            </Button>
-          </form>
-        </div>
       )}
     </DoubleTabCard>
   );

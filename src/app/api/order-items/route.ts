@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { getSession } from "@/lib/auth/session";
+import { getOrderPhase } from "@/lib/order-lifecycle";
 
 const bodySchema = z
   .object({
@@ -28,19 +29,25 @@ const bodySchema = z
     { message: "delta or unitPriceCents is required" },
   );
 
-async function loadDraftSummary(summaryId: string, userId: string) {
-  return db.groupOrderSummary.findFirst({
+async function loadEditableSummary(summaryId: string, userId: string) {
+  const summary = await db.groupOrderSummary.findFirst({
     where: {
       id: summaryId,
-      status: "DRAFT",
       circle: {
         memberships: {
           some: { userId, status: "ACTIVE" },
         },
       },
     },
-    select: { id: true },
+    select: { id: true, status: true, completedAt: true },
   });
+  if (
+    !summary ||
+    getOrderPhase(summary.status, summary.completedAt) === "done"
+  ) {
+    return null;
+  }
+  return { id: summary.id };
 }
 
 export async function PATCH(request: Request) {
@@ -54,7 +61,7 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: "bad request" }, { status: 400 });
   }
 
-  const summary = await loadDraftSummary(
+  const summary = await loadEditableSummary(
     parsed.data.summaryId,
     session.userId,
   );
@@ -158,7 +165,7 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ error: "bad request" }, { status: 400 });
   }
 
-  const summary = await loadDraftSummary(
+  const summary = await loadEditableSummary(
     parsed.data.summaryId,
     session.userId,
   );

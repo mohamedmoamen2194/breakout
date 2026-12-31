@@ -1,10 +1,12 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/current-user";
 import { isValidCurrency, type MenuDraftInput } from "@/lib/menu-types";
+import { getOrderPhase } from "@/lib/order-lifecycle";
 
 export type SaveMenuResult = {
   error: string | null;
@@ -177,36 +179,56 @@ export async function updateMenuAction(input: {
   }
 
   const data = parsed.data.menu;
+  const sections = data.sections.map((section, sectionIndex) => ({
+    id: randomUUID(),
+    menuId: menu.id,
+    title: section.title,
+    sortOrder: sectionIndex,
+    items: section.items.map((item, itemIndex) => ({
+      id: randomUUID(),
+      name: item.name,
+      description: item.description,
+      priceCents: item.priceCents,
+      sortOrder: itemIndex,
+    })),
+  }));
+  const items = sections.flatMap((section) =>
+    section.items.map((item) => ({
+      ...item,
+      sectionId: section.id,
+    })),
+  );
+
   try {
-    await db.$transaction(async (tx) => {
-      await tx.menu.update({
-        where: { id: menu.id },
-        data: {
-          name: data.name,
-          restaurantName: data.restaurantName,
-          currency: data.currency,
-          sections: {
-            deleteMany: {},
-            create: data.sections.map((section, sectionIndex) => ({
-              title: section.title,
-              sortOrder: sectionIndex,
-              items: {
-                create: section.items.map((item, itemIndex) => ({
-                  name: item.name,
-                  description: item.description,
-                  priceCents: item.priceCents,
-                  sortOrder: itemIndex,
-                })),
-              },
-            })),
+    await db.$transaction(
+      async (tx) => {
+        await tx.menu.update({
+          where: { id: menu.id },
+          data: {
+            name: data.name,
+            restaurantName: data.restaurantName,
+            currency: data.currency,
           },
-        },
-      });
-      await tx.groupOrderSummary.updateMany({
-        where: { menuId: menu.id, status: "DRAFT" },
-        data: { currency: data.currency },
-      });
-    });
+        });
+        await tx.menuSection.deleteMany({ where: { menuId: menu.id } });
+        await tx.menuSection.createMany({
+          data: sections.map((section) => ({
+            id: section.id,
+            menuId: section.menuId,
+            title: section.title,
+            sortOrder: section.sortOrder,
+          })),
+        });
+        if (items.length > 0) {
+          await tx.menuItem.createMany({ data: items });
+        }
+        await tx.groupOrderSummary.updateMany({
+          where: { menuId: menu.id, status: "DRAFT" },
+          data: { currency: data.currency },
+        });
+      },
+      { timeout: 20_000, maxWait: 5_000 },
+    );
   } catch {
     return { error: "Could not update the menu. Try again.", menuId: null };
   }
@@ -266,16 +288,16 @@ export async function selectOrderMenuAction(
     return { error: "Choose a valid menu.", summaryId: null };
   }
 
-  const [membership, menu, existingDraft] = await Promise.all([
+  const [membership, menu, currentOrder] = await Promise.all([
     requireMembership(user.id, parsed.data.circleId),
     db.menu.findUnique({
       where: { id: parsed.data.menuId },
       select: { id: true, currency: true },
     }),
     db.groupOrderSummary.findFirst({
-      where: { circleId: parsed.data.circleId, status: "DRAFT" },
-      orderBy: { updatedAt: "desc" },
-      select: { id: true },
+      where: { circleId: parsed.data.circleId },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, status: true, completedAt: true },
     }),
   ]);
 
@@ -290,9 +312,19 @@ export async function selectOrderMenuAction(
     return { error: "That menu is no longer available.", summaryId: null };
   }
 
-  const summary = existingDraft
+  if (
+    currentOrder &&
+    getOrderPhase(currentOrder.status, currentOrder.completedAt) === "done"
+  ) {
+    return {
+      error: "This order is done. Click New order to start another one.",
+      summaryId: null,
+    };
+  }
+
+  const summary = currentOrder
     ? await db.groupOrderSummary.update({
-        where: { id: existingDraft.id },
+        where: { id: currentOrder.id },
         data: { menuId: menu.id, currency: menu.currency },
         select: { id: true },
       })

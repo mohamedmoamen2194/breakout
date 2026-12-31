@@ -5,6 +5,10 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/current-user";
 import { notifyCircleMembers } from "@/lib/notification-service";
+import {
+  getOrderGraceEndsAt,
+  getOrderPhase,
+} from "@/lib/order-lifecycle";
 
 export type OrderItemDto = {
   id: string;
@@ -30,6 +34,12 @@ export type OrderActionState = {
 export type CompleteOrderActionState = {
   error: string | null;
   orderedAt: number | null;
+  graceEndsAt: string | null;
+};
+
+export type ReorderOrderResult = {
+  error: string | null;
+  summaryId: string | null;
 };
 
 const itemUserSelect = {
@@ -115,11 +125,12 @@ export async function addOrderItemAction(
     };
   }
 
-  const [membership, existingSummary] = await Promise.all([
+  const [membership, currentSummary] = await Promise.all([
     requireMembership(user.id, parsed.data.circleId),
     db.groupOrderSummary.findFirst({
-      where: { circleId: parsed.data.circleId, status: "DRAFT" },
-      orderBy: { updatedAt: "desc" },
+      where: { circleId: parsed.data.circleId },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, status: true, completedAt: true },
     }),
   ]);
 
@@ -132,14 +143,27 @@ export async function addOrderItemAction(
     };
   }
 
+  if (
+    currentSummary &&
+    getOrderPhase(currentSummary.status, currentSummary.completedAt) === "done"
+  ) {
+    return {
+      error: "This order is done. Click New order to start another one.",
+      addedAt: null,
+      item: null,
+      summaryId: null,
+    };
+  }
+
   const summary =
-    existingSummary ??
+    currentSummary ??
     (await db.groupOrderSummary.create({
       data: {
         circleId: parsed.data.circleId,
         createdById: user.id,
         status: "DRAFT",
       },
+      select: { id: true },
     }));
 
   const existingLabel = await db.groupOrderItem.findFirst({
@@ -236,9 +260,15 @@ export async function updateOrderDeliveryFeeAction(
   if (!membership) return;
 
   const summary = await db.groupOrderSummary.findFirst({
-    where: { id: summaryId, circleId, status: "DRAFT" },
+    where: { id: summaryId, circleId },
+    select: { id: true, status: true, completedAt: true },
   });
-  if (!summary) return;
+  if (
+    !summary ||
+    getOrderPhase(summary.status, summary.completedAt) === "done"
+  ) {
+    return;
+  }
 
   const fee = parsePriceCents(typeof rawFee === "string" ? rawFee : "");
   if (fee.error) return;
@@ -261,7 +291,7 @@ export async function completeOrderAction(
   const rawDeliveryFee = formData.get("deliveryFee");
 
   if (typeof circleId !== "string" || typeof summaryId !== "string") {
-    return { error: "Invalid order.", orderedAt: null };
+    return { error: "Invalid order.", orderedAt: null, graceEndsAt: null };
   }
 
   const deliveryFee =
@@ -269,12 +299,16 @@ export async function completeOrderAction(
       ? parsePriceCents(rawDeliveryFee)
       : null;
   if (deliveryFee?.error) {
-    return { error: deliveryFee.error, orderedAt: null };
+    return { error: deliveryFee.error, orderedAt: null, graceEndsAt: null };
   }
 
   const membership = await requireMembership(user.id, circleId);
   if (!membership) {
-    return { error: "You are not a member of this circle.", orderedAt: null };
+    return {
+      error: "You are not a member of this circle.",
+      orderedAt: null,
+      graceEndsAt: null,
+    };
   }
 
   const summary = await db.groupOrderSummary.findFirst({
@@ -285,27 +319,34 @@ export async function completeOrderAction(
   });
 
   if (!summary) {
-    return { error: "Order not found.", orderedAt: null };
+    return { error: "Order not found.", orderedAt: null, graceEndsAt: null };
   }
 
   if (summary.status === "CONFIRMED") {
-    return { error: null, orderedAt: Date.now() };
+    return {
+      error: null,
+      orderedAt: Date.now(),
+      graceEndsAt: getOrderGraceEndsAt(summary.completedAt),
+    };
   }
 
   if (summary.items.length === 0) {
     return {
       error: "Add at least one item before completing the order.",
       orderedAt: null,
+      graceEndsAt: null,
     };
   }
 
   const deliveryFeeCents =
     deliveryFee !== null ? deliveryFee.cents : summary.deliveryFeeCents;
+  const completedAt = new Date();
 
   await db.groupOrderSummary.update({
     where: { id: summary.id },
     data: {
       status: "CONFIRMED",
+      completedAt,
       deliveryFeeCents,
       estimatedTotalCents: orderTotalCents(summary.items, deliveryFeeCents),
     },
@@ -318,7 +359,7 @@ export async function completeOrderAction(
     eventKey: `order-complete:${summary.id}`,
     build: (circleName) => ({
       title: `Order completed in ${circleName}`,
-      body: `${user.displayName} marked the order as ordered.`,
+      body: `${user.displayName} completed the order. Anyone can still edit it for 5 minutes.`,
       href: `/circles/${circleId}`,
     }),
   });
@@ -328,7 +369,11 @@ export async function completeOrderAction(
   revalidatePath("/home");
   revalidatePath("/activity");
 
-  return { error: null, orderedAt: Date.now() };
+  return {
+    error: null,
+    orderedAt: Date.now(),
+    graceEndsAt: getOrderGraceEndsAt(completedAt),
+  };
 }
 
 export async function startNewOrderAction(formData: FormData): Promise<void> {
@@ -340,15 +385,15 @@ export async function startNewOrderAction(formData: FormData): Promise<void> {
   const membership = await requireMembership(user.id, circleId);
   if (!membership) return;
 
-  const existingDraft = await db.groupOrderSummary.findFirst({
-    where: { circleId, status: "DRAFT" },
-    orderBy: { updatedAt: "desc" },
-    select: { id: true },
+  const latestOrder = await db.groupOrderSummary.findFirst({
+    where: { circleId },
+    orderBy: { createdAt: "desc" },
+    select: { id: true, status: true, currency: true },
   });
 
-  if (existingDraft) {
+  if (latestOrder?.status === "DRAFT") {
     await db.groupOrderSummary.update({
-      where: { id: existingDraft.id },
+      where: { id: latestOrder.id },
       data: { updatedAt: new Date() },
     });
   } else {
@@ -357,6 +402,7 @@ export async function startNewOrderAction(formData: FormData): Promise<void> {
         circleId,
         createdById: user.id,
         status: "DRAFT",
+        currency: latestOrder?.currency ?? "USD",
       },
     });
   }
@@ -365,4 +411,91 @@ export async function startNewOrderAction(formData: FormData): Promise<void> {
   revalidatePath("/circles");
   revalidatePath("/home");
   revalidatePath("/activity");
+}
+
+export async function reorderOrderAction(input: {
+  circleId: string;
+  orderId: string;
+}): Promise<ReorderOrderResult> {
+  const user = await requireUser();
+  const parsed = z
+    .object({
+      circleId: z.string().min(1),
+      orderId: z.string().min(1),
+    })
+    .safeParse(input);
+
+  if (!parsed.success) {
+    return { error: "Choose a valid order.", summaryId: null };
+  }
+
+  const [membership, source, currentOrder] = await Promise.all([
+    requireMembership(user.id, parsed.data.circleId),
+    db.groupOrderSummary.findFirst({
+      where: {
+        id: parsed.data.orderId,
+        circleId: parsed.data.circleId,
+        status: "CONFIRMED",
+      },
+      include: { items: true },
+    }),
+    db.groupOrderSummary.findFirst({
+      where: { circleId: parsed.data.circleId },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, status: true, completedAt: true },
+    }),
+  ]);
+
+  if (!membership) {
+    return {
+      error: "You are not a member of this circle.",
+      summaryId: null,
+    };
+  }
+
+  if (!source) {
+    return { error: "That order is no longer available.", summaryId: null };
+  }
+
+  if (
+    currentOrder &&
+    getOrderPhase(currentOrder.status, currentOrder.completedAt) !== "done"
+  ) {
+    return {
+      error:
+        "Finish or complete the current order before reordering an earlier one.",
+      summaryId: null,
+    };
+  }
+
+  if (source.items.length === 0) {
+    return { error: "That order has no items to reorder.", summaryId: null };
+  }
+
+  const created = await db.groupOrderSummary.create({
+    data: {
+      circleId: parsed.data.circleId,
+      createdById: user.id,
+      status: "DRAFT",
+      menuId: source.menuId,
+      currency: source.currency,
+      deliveryFeeCents: source.deliveryFeeCents,
+      items: {
+        create: source.items.map((item) => ({
+          userId: item.userId,
+          label: item.label,
+          quantity: item.quantity,
+          unitPriceCents: item.unitPriceCents,
+        })),
+      },
+    },
+    select: { id: true },
+  });
+
+  revalidatePath(`/circles/${parsed.data.circleId}`);
+  revalidatePath("/circles");
+  revalidatePath("/home");
+  revalidatePath("/activity");
+
+  return { error: null, summaryId: created.id };
 }

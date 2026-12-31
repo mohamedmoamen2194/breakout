@@ -28,6 +28,7 @@ export function SelectedMenuModal({
   circleId,
   menu,
   canManage,
+  canAdd,
   addingKey,
   addedKey,
   error,
@@ -41,6 +42,7 @@ export function SelectedMenuModal({
   circleId: string;
   menu: MenuView | null;
   canManage: boolean;
+  canAdd: boolean;
   addingKey: string | null;
   addedKey: string | null;
   error: string | null;
@@ -137,6 +139,16 @@ export function SelectedMenuModal({
           </p>
         ) : null}
 
+        {!canAdd ? (
+          <p className="mb-4 flex items-start gap-2 rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2 text-xs leading-5 text-on-surface-variant">
+            <AlertCircle
+              className="mt-0.5 size-3.5 shrink-0"
+              aria-hidden="true"
+            />
+            This order is done. The menu is view only.
+          </p>
+        ) : null}
+
         {menu.sections.length === 0 ? (
           <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-outline bg-surface-container-lowest px-6 py-12 text-center">
             <Utensils
@@ -181,10 +193,14 @@ export function SelectedMenuModal({
                         <li key={item.id}>
                           <button
                             type="button"
-                            disabled={addingKey !== null}
+                            disabled={addingKey !== null || !canAdd}
                             onClick={() => onAddItem(key, item)}
-                            aria-label={`Add ${item.name} to order`}
-                            className="group flex w-full items-center gap-3 rounded-lg border border-outline-variant/60 bg-surface-container-lowest px-3 py-2.5 text-left transition-colors hover:border-primary/40 hover:bg-surface-container-high focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-wait disabled:opacity-60"
+                            aria-label={
+                              canAdd
+                                ? `Add ${item.name} to order`
+                                : `${item.name} (order is done)`
+                            }
+                            className="group flex w-full items-center gap-3 rounded-lg border border-outline-variant/60 bg-surface-container-lowest px-3 py-2.5 text-left transition-colors hover:border-primary/40 hover:bg-surface-container-high focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-default disabled:opacity-60"
                           >
                             <span className="min-w-0 flex-1">
                               <span
@@ -279,7 +295,7 @@ export function SelectedMenuModal({
         </div>
       ) : (
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-outline-variant bg-surface-container-lowest px-4 py-3 sm:px-6">
-          {canManage ? (
+          {canManage && canAdd ? (
             <>
               <Button
                 type="button"
@@ -306,15 +322,17 @@ export function SelectedMenuModal({
             </>
           ) : null}
           <span className="hidden flex-1 sm:block" />
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onChangeMenu}
-          >
-            <RefreshCw aria-hidden="true" />
-            Change menu
-          </Button>
+          {canAdd ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onChangeMenu}
+            >
+              <RefreshCw aria-hidden="true" />
+              Change menu
+            </Button>
+          ) : null}
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>
             Close
           </Button>

@@ -22,6 +22,7 @@ import {
   type OrderActionState,
 } from "@/lib/actions/orders";
 import { selectOrderMenuAction } from "@/lib/actions/menus";
+import type { OrderPhase } from "@/lib/order-lifecycle";
 import {
   countMenuItems,
   type MenuItemView,
@@ -43,7 +44,7 @@ const addInitialState: OrderActionState = {
 export function CircleMenuCard({
   circleId,
   currentUserId,
-  orderStatus,
+  orderPhase,
   selectedMenu,
   menus,
   defaultCurrency,
@@ -51,13 +52,14 @@ export function CircleMenuCard({
 }: {
   circleId: string;
   currentUserId: string;
-  orderStatus: "DRAFT" | "CONFIRMED";
+  orderPhase: OrderPhase;
   selectedMenu: MenuView | null;
   menus: MenuView[];
   defaultCurrency: string;
   className?: string;
 }) {
   const router = useRouter();
+  const orderLocked = orderPhase === "done";
   const propSelectedId = selectedMenu?.id ?? null;
   const [pickedMenuId, setPickedMenuId] = useState(propSelectedId);
   const [choosing, setChoosing] = useState(false);
@@ -72,16 +74,17 @@ export function CircleMenuCard({
 
   useEffect(() => {
     setPickedMenuId(propSelectedId);
-  }, [propSelectedId, orderStatus]);
+  }, [propSelectedId, orderPhase]);
 
   useEffect(() => {
-    if (orderStatus === "CONFIRMED") {
-      setModal((current) => (current === "menu" ? "none" : current));
+    if (orderLocked) {
+      setModal("none");
+      setEditTarget(null);
       setChoosing(false);
       setChooserError(null);
       setAddError(null);
     }
-  }, [orderStatus]);
+  }, [orderLocked]);
 
   const activeMenu = pickedMenuId
     ? menus.find((menu) => menu.id === pickedMenuId) ??
@@ -127,6 +130,10 @@ export function CircleMenuCard({
 
   async function chooseMenu(menu: MenuView) {
     if (selectingMenuId) return;
+    if (orderLocked) {
+      setChooserError("This order is done. Click New order to start another one.");
+      return;
+    }
     setChooserError(null);
     setSelectingMenuId(menu.id);
     try {
@@ -155,6 +162,10 @@ export function CircleMenuCard({
 
   async function handleAddItem(key: string, item: MenuItemView) {
     if (addingKey) return;
+    if (orderLocked) {
+      setAddError("This order is done. Click New order to start another one.");
+      return;
+    }
     setAddError(null);
     setAddingKey(key);
     const data = new FormData();
@@ -187,6 +198,7 @@ export function CircleMenuCard({
   }
 
   function openChooser() {
+    if (orderLocked) return;
     setChooserSearch("");
     setChooserError(null);
     setChoosing(true);
@@ -438,49 +450,61 @@ export function CircleMenuCard({
             <div className="flex items-center justify-between gap-2">
               <p className="min-w-0 flex-1 truncate text-[11px] text-on-surface-variant">
                 {activeMenu.sections.length}{" "}
-                {activeMenu.sections.length === 1 ? "section" : "sections"} ·
-                Tap to add items to the order
+                {activeMenu.sections.length === 1 ? "section" : "sections"} ·{" "}
+                {orderLocked
+                  ? "View only"
+                  : "Tap to add items to the order"}
               </p>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-7 shrink-0 px-2 text-[11px]"
-                onClick={openChooser}
-              >
-                <RefreshCw aria-hidden="true" />
-                Change
-              </Button>
+              {!orderLocked ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 shrink-0 px-2 text-[11px]"
+                  onClick={openChooser}
+                >
+                  <RefreshCw aria-hidden="true" />
+                  Change
+                </Button>
+              ) : null}
             </div>
           </div>
         ) : (
           <div className="space-y-3">
-            <p className="text-[11px] leading-4 text-on-surface-variant">
-              Upload menu photos or choose a saved menu. Tap a dish to add it
-              to the order.
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                className="w-full"
-                onClick={() => setModal("upload")}
-              >
-                <Upload aria-hidden="true" />
-                Upload
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="w-full"
-                onClick={openChooser}
-              >
-                <BookOpen aria-hidden="true" />
-                Choose
-              </Button>
-            </div>
+            {orderLocked ? (
+              <p className="text-[11px] leading-4 text-on-surface-variant">
+                This order is done. Click New order to choose a menu.
+              </p>
+            ) : (
+              <>
+                <p className="text-[11px] leading-4 text-on-surface-variant">
+                  Upload menu photos or choose a saved menu. Tap a dish to add
+                  it to the order.
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    className="w-full"
+                    onClick={() => setModal("upload")}
+                  >
+                    <Upload aria-hidden="true" />
+                    Upload
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="w-full"
+                    onClick={openChooser}
+                  >
+                    <BookOpen aria-hidden="true" />
+                    Choose
+                  </Button>
+                </div>
+              </>
+            )}
           </div>
         )}
       </DoubleTabCard>
@@ -491,6 +515,7 @@ export function CircleMenuCard({
         circleId={circleId}
         menu={activeMenu}
         canManage={activeMenu?.createdBy.id === currentUserId}
+        canAdd={!orderLocked}
         addingKey={addingKey}
         addedKey={addedKey}
         error={addError}

@@ -26,10 +26,14 @@ import {
   KickMemberButton,
   LeaveCircleButton,
 } from "@/components/circles/circle-management";
-import { OrderCard } from "@/components/circles/order-card";
+import { OrderPanel } from "@/components/circles/order-panel";
 import { CircleMenuCard } from "@/components/menus/circle-menu-card";
 import type { ChatEntry } from "@/lib/chat-types";
 import type { MenuView } from "@/lib/menu-types";
+import {
+  getOrderGraceEndsAt,
+  getOrderPhase,
+} from "@/lib/order-lifecycle";
 import { formatMoney } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Circle" };
@@ -139,6 +143,7 @@ export default async function CircleDetailPage({
     polls,
     foodSuggestions,
     orderSummaries,
+    orderHistoryRaw,
     menusRaw,
     orgMembers,
     pendingRequests,
@@ -192,7 +197,7 @@ export default async function CircleDetailPage({
     }),
     db.groupOrderSummary.findMany({
       where: { circleId: circleBase.id },
-      orderBy: { updatedAt: "desc" },
+      orderBy: { createdAt: "desc" },
       take: 1,
       include: {
         menu: {
@@ -220,6 +225,30 @@ export default async function CircleDetailPage({
           },
         },
         createdBy: { select: { displayName: true } },
+      },
+    }),
+    db.groupOrderSummary.findMany({
+      where: { circleId: circleBase.id, status: "CONFIRMED" },
+      orderBy: { createdAt: "desc" },
+      take: 30,
+      include: {
+        menu: {
+          select: { name: true, restaurantName: true },
+        },
+        createdBy: { select: { displayName: true } },
+        items: {
+          orderBy: { label: "asc" },
+          include: {
+            user: {
+              select: {
+                id: true,
+                displayName: true,
+                avatarColor: true,
+                avatarUrl: true,
+              },
+            },
+          },
+        },
       },
     }),
     db.menu.findMany({
@@ -386,6 +415,12 @@ export default async function CircleDetailPage({
   }
 
   const order = circle.orderSummaries[0] ?? null;
+  const orderPhase = order
+    ? getOrderPhase(order.status, order.completedAt)
+    : "draft";
+  const orderGraceEndsAt = order
+    ? getOrderGraceEndsAt(order.completedAt)
+    : null;
   const orderContributions = (order?.items ?? []).map((item) => ({
     id: item.id,
     userId: item.userId,
@@ -394,9 +429,33 @@ export default async function CircleDetailPage({
     unitPriceCents: item.unitPriceCents,
     addedBy: item.user,
   }));
+  const historyOrders = orderHistoryRaw
+    .filter(
+      (historyOrder) =>
+        getOrderPhase(historyOrder.status, historyOrder.completedAt) ===
+        "done",
+    )
+    .slice(0, 20)
+    .map((historyOrder) => ({
+      id: historyOrder.id,
+      currency: historyOrder.currency,
+      deliveryFeeCents: historyOrder.deliveryFeeCents,
+      completedAt: historyOrder.completedAt?.toISOString() ?? null,
+      createdAt: historyOrder.createdAt.toISOString(),
+      menuName: historyOrder.menu?.name ?? null,
+      restaurantName: historyOrder.menu?.restaurantName ?? null,
+      createdBy: historyOrder.createdBy.displayName,
+      items: historyOrder.items.map((item) => ({
+        id: item.id,
+        userId: item.userId,
+        label: item.label,
+        quantity: item.quantity,
+        unitPriceCents: item.unitPriceCents,
+        addedBy: item.user,
+      })),
+    }));
   let menus = menusRaw.map(toMenuView);
-  const selectedMenu =
-    order?.status === "DRAFT" && order.menu ? toMenuView(order.menu) : null;
+  const selectedMenu = order?.menu ? toMenuView(order.menu) : null;
   if (selectedMenu && !menus.some((menu) => menu.id === selectedMenu.id)) {
     menus = [selectedMenu, ...menus];
   }
@@ -694,13 +753,18 @@ export default async function CircleDetailPage({
 
         <div className="contents lg:relative lg:col-start-2 lg:row-start-1 lg:block lg:self-stretch">
           <div className="contents lg:absolute lg:inset-0 lg:flex lg:min-h-0 lg:flex-col lg:gap-5">
-            <OrderCard
+            <OrderPanel
               circleId={circle.id}
-              summaryId={order?.id ?? null}
-              status={order?.status ?? "DRAFT"}
-              deliveryFeeCents={order?.deliveryFeeCents ?? null}
-              currency={order?.currency ?? "USD"}
-              contributions={orderContributions}
+              order={{
+                id: order?.id ?? null,
+                status: order?.status ?? "DRAFT",
+                phase: orderPhase,
+                graceEndsAt: orderGraceEndsAt,
+                deliveryFeeCents: order?.deliveryFeeCents ?? null,
+                currency: order?.currency ?? "USD",
+                contributions: orderContributions,
+              }}
+              historyOrders={historyOrders}
               currentUser={{
                 id: user.id,
                 displayName: user.displayName,
@@ -712,7 +776,7 @@ export default async function CircleDetailPage({
             <CircleMenuCard
               circleId={circle.id}
               currentUserId={user.id}
-              orderStatus={order?.status ?? "DRAFT"}
+              orderPhase={orderPhase}
               selectedMenu={selectedMenu}
               menus={menus}
               defaultCurrency={order?.currency ?? "USD"}
