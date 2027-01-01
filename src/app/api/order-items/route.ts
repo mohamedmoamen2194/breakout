@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { getSession } from "@/lib/auth/session";
-import { getOrderPhase } from "@/lib/order-lifecycle";
+import { getOrderPhase, isOrderEditable } from "@/lib/order-lifecycle";
 
 const bodySchema = z
   .object({
@@ -39,12 +39,15 @@ async function loadEditableSummary(summaryId: string, userId: string) {
         },
       },
     },
-    select: { id: true, status: true, completedAt: true },
+    select: {
+      id: true,
+      status: true,
+      completedAt: true,
+      orderedAt: true,
+      arrivedAt: true,
+    },
   });
-  if (
-    !summary ||
-    getOrderPhase(summary.status, summary.completedAt) === "done"
-  ) {
+  if (!summary || !isOrderEditable(getOrderPhase(summary))) {
     return null;
   }
   return { id: summary.id };

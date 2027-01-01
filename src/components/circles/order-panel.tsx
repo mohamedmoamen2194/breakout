@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { History, ShoppingBag } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { OrderPhase } from "@/lib/order-lifecycle";
@@ -25,6 +26,14 @@ export type OrderPanelOrder = {
 const tabClass =
   "flex min-w-0 flex-1 items-center justify-center gap-1 rounded-t-md border border-b-0 px-2 py-1.5 text-center text-[10px] font-bold uppercase leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [&_svg]:size-3 [&_svg]:shrink-0";
 
+const phaseLabel: Record<OrderPhase, string> = {
+  draft: "Open",
+  grace: "Editing",
+  awaiting: "To order",
+  ordered: "Ordered",
+  done: "Done",
+};
+
 export function OrderPanel({
   circleId,
   order,
@@ -38,14 +47,57 @@ export function OrderPanel({
   currentUser: OrderPerson;
   className?: string;
 }) {
+  const router = useRouter();
   const [tab, setTab] = useState<"order" | "history">("order");
+  const [phase, setPhase] = useState<OrderPhase>(order.phase);
+  const [graceEndsAt, setGraceEndsAt] = useState<string | null>(
+    order.graceEndsAt,
+  );
+  const [now, setNow] = useState(() => Date.now());
 
-  const orderTabLabel =
-    order.phase === "done"
-      ? "Done"
-      : order.phase === "grace"
-        ? "Editing"
-        : "Open";
+  useEffect(() => {
+    setPhase(order.phase);
+    setGraceEndsAt(order.graceEndsAt);
+    setNow(Date.now());
+  }, [order.id, order.phase, order.graceEndsAt]);
+
+  const graceUntilMs = graceEndsAt ? new Date(graceEndsAt).getTime() : null;
+  const graceSecondsLeft =
+    phase === "grace" && graceUntilMs !== null && graceUntilMs > now
+      ? Math.max(0, Math.ceil((graceUntilMs - now) / 1000))
+      : 0;
+
+  useEffect(() => {
+    if (phase !== "grace" || graceUntilMs === null) return;
+    if (!Number.isFinite(graceUntilMs)) return;
+    let crossed = false;
+    const tick = () => {
+      const next = Date.now();
+      setNow(next);
+      if (next >= graceUntilMs && !crossed) {
+        crossed = true;
+        setPhase("awaiting");
+        router.refresh();
+      }
+    };
+    tick();
+    const interval = window.setInterval(tick, 1000);
+    return () => window.clearInterval(interval);
+  }, [phase, graceUntilMs, router]);
+
+  function handleProgress(update: {
+    phase: OrderPhase;
+    graceEndsAt?: string | null;
+  }) {
+    setPhase(update.phase);
+    if (update.graceEndsAt !== undefined) {
+      setGraceEndsAt(update.graceEndsAt);
+    }
+    setNow(Date.now());
+    router.refresh();
+  }
+
+  const orderTabLabel = phaseLabel[phase];
 
   return (
     <div className={cn("flex min-h-0 flex-col", className)}>
@@ -73,9 +125,9 @@ export function OrderPanel({
               "shrink-0 rounded-[3px] px-1 py-0.5 text-[9px] font-bold",
               tab === "order"
                 ? "bg-on-primary/15 text-on-primary"
-                : order.phase === "grace"
+                : phase === "grace" || phase === "awaiting"
                   ? "bg-warning-container text-on-warning-container"
-                  : order.phase === "done"
+                  : phase === "ordered" || phase === "done"
                     ? "bg-success-container text-on-success-container"
                     : "bg-surface-container-highest text-on-surface-variant",
             )}
@@ -115,12 +167,13 @@ export function OrderPanel({
           <OrderCard
             circleId={circleId}
             summaryId={order.id}
-            status={order.status}
-            graceEndsAt={order.graceEndsAt}
+            phase={phase}
+            graceSecondsLeft={graceSecondsLeft}
             deliveryFeeCents={order.deliveryFeeCents}
             currency={order.currency}
             contributions={order.contributions}
             currentUser={currentUser}
+            onProgress={handleProgress}
             className="min-h-0 lg:h-full"
           />
         ) : (
@@ -128,7 +181,7 @@ export function OrderPanel({
             circleId={circleId}
             orders={historyOrders}
             currentUser={currentUser}
-            canReorder={order.phase === "done"}
+            canReorder={phase === "done"}
             onReordered={() => setTab("order")}
             className="min-h-0 lg:h-full"
           />

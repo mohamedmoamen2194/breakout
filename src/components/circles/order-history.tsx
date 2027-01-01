@@ -118,7 +118,7 @@ export function OrderHistory({
 
         {orders.length === 0 ? (
           <p className="py-4 text-center text-xs text-on-surface-variant">
-            No completed orders yet.
+            No arrived orders yet.
           </p>
         ) : (
           <ul className="space-y-2">
@@ -137,7 +137,10 @@ export function OrderHistory({
                   <div className="flex items-start gap-2">
                     <button
                       type="button"
-                      onClick={() => setSelectedOrderId(order.id)}
+                      onClick={() => {
+                        setError(null);
+                        setSelectedOrderId(order.id);
+                      }}
                       className="min-w-0 flex-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                     >
                       <span className="flex items-center gap-1.5">
@@ -149,7 +152,7 @@ export function OrderHistory({
                           size="sm"
                           className="shrink-0"
                         >
-                          Done
+                          Arrived
                         </Badge>
                       </span>
                       {order.menuName && order.restaurantName ? (
@@ -161,7 +164,11 @@ export function OrderHistory({
                         suppressHydrationWarning
                         className="mt-0.5 block text-[10px] text-on-surface-variant"
                       >
-                        {formatOrderDate(order.completedAt ?? order.createdAt)}
+                        {formatOrderDate(
+                          order.arrivedAt ??
+                            order.completedAt ??
+                            order.createdAt,
+                        )}
                       </span>
                       <span className="mt-1 block text-[11px] font-semibold text-on-surface">
                         {count} {count === 1 ? "item" : "items"} ·{" "}
@@ -218,14 +225,16 @@ export function OrderHistory({
                     "Order details"}
                 </h2>
                 <Badge variant="success" size="sm" className="shrink-0">
-                  Done
+                  Arrived
                 </Badge>
               </div>
               <p className="mt-1 text-[11px] text-on-surface-variant">
                 {[
                   selectedOrder.restaurantName,
                   formatOrderDate(
-                    selectedOrder.completedAt ?? selectedOrder.createdAt,
+                    selectedOrder.arrivedAt ??
+                      selectedOrder.completedAt ??
+                      selectedOrder.createdAt,
                   ),
                   `Started by ${selectedOrder.createdBy}`,
                 ]

@@ -145,7 +145,7 @@ export function SelectedMenuModal({
               className="mt-0.5 size-3.5 shrink-0"
               aria-hidden="true"
             />
-            This order is done. The menu is view only.
+            This order is locked. The menu is view only.
           </p>
         ) : null}
 
@@ -198,7 +198,7 @@ export function SelectedMenuModal({
                             aria-label={
                               canAdd
                                 ? `Add ${item.name} to order`
-                                : `${item.name} (order is done)`
+                                : `${item.name} (order is locked)`
                             }
                             className="group flex w-full items-center gap-3 rounded-lg border border-outline-variant/60 bg-surface-container-lowest px-3 py-2.5 text-left transition-colors hover:border-primary/40 hover:bg-surface-container-high focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-default disabled:opacity-60"
                           >

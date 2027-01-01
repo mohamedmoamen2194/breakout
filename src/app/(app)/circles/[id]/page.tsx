@@ -415,9 +415,7 @@ export default async function CircleDetailPage({
   }
 
   const order = circle.orderSummaries[0] ?? null;
-  const orderPhase = order
-    ? getOrderPhase(order.status, order.completedAt)
-    : "draft";
+  const orderPhase = order ? getOrderPhase(order) : "draft";
   const orderGraceEndsAt = order
     ? getOrderGraceEndsAt(order.completedAt)
     : null;
@@ -430,17 +428,14 @@ export default async function CircleDetailPage({
     addedBy: item.user,
   }));
   const historyOrders = orderHistoryRaw
-    .filter(
-      (historyOrder) =>
-        getOrderPhase(historyOrder.status, historyOrder.completedAt) ===
-        "done",
-    )
+    .filter((historyOrder) => getOrderPhase(historyOrder) === "done")
     .slice(0, 20)
     .map((historyOrder) => ({
       id: historyOrder.id,
       currency: historyOrder.currency,
       deliveryFeeCents: historyOrder.deliveryFeeCents,
       completedAt: historyOrder.completedAt?.toISOString() ?? null,
+      arrivedAt: historyOrder.arrivedAt?.toISOString() ?? null,
       createdAt: historyOrder.createdAt.toISOString(),
       menuName: historyOrder.menu?.name ?? null,
       restaurantName: historyOrder.menu?.restaurantName ?? null,

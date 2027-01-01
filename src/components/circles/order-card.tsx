@@ -6,6 +6,8 @@ import {
   AlertCircle,
   CheckCircle2,
   Minus,
+  PackageCheck,
+  PhoneCall,
   Plus,
   ShoppingBag,
   Trash2,
@@ -15,13 +17,17 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DoubleTabCard } from "@/components/ui/double-tab-card";
 import { cn, formatMoney } from "@/lib/utils";
+import type { OrderPhase } from "@/lib/order-lifecycle";
 import {
   addOrderItemAction,
   completeOrderAction,
+  markOrderArrivedAction,
+  markOrderOrderedAction,
   startNewOrderAction,
   updateOrderDeliveryFeeAction,
   type CompleteOrderActionState,
   type OrderActionState,
+  type OrderMilestoneActionState,
 } from "@/lib/actions/orders";
 
 import {
@@ -43,8 +49,14 @@ const addInitialState: OrderActionState = {
 
 const completeInitialState: CompleteOrderActionState = {
   error: null,
-  orderedAt: null,
+  completedAt: null,
   graceEndsAt: null,
+};
+
+const milestoneInitialState: OrderMilestoneActionState = {
+  error: null,
+  phase: null,
+  at: null,
 };
 
 function centsToInput(cents: number | null): string {
@@ -63,22 +75,27 @@ function inputToCents(raw: string): number | null | "invalid" {
 export function OrderCard({
   circleId,
   summaryId: initialSummaryId = null,
-  status: initialStatus = "DRAFT",
-  graceEndsAt: initialGraceEndsAt = null,
+  phase,
+  graceSecondsLeft = 0,
   deliveryFeeCents: initialDeliveryFeeCents = null,
   currency = "USD",
   contributions: initialContributions,
   currentUser,
+  onProgress,
   className,
 }: {
   circleId: string;
   summaryId?: string | null;
-  status?: "DRAFT" | "CONFIRMED";
-  graceEndsAt?: string | null;
+  phase: OrderPhase;
+  graceSecondsLeft?: number;
   deliveryFeeCents?: number | null;
   currency?: string;
   contributions: OrderContributionView[];
   currentUser: OrderPerson;
+  onProgress?: (update: {
+    phase: OrderPhase;
+    graceEndsAt?: string | null;
+  }) => void;
   className?: string;
 }) {
   const [state, action, pending] = useActionState(
@@ -89,25 +106,31 @@ export function OrderCard({
     completeOrderAction,
     completeInitialState,
   );
+  const [orderedState, orderedAction, orderedPending] = useActionState(
+    markOrderOrderedAction,
+    milestoneInitialState,
+  );
+  const [arrivedState, arrivedAction, arrivedPending] = useActionState(
+    markOrderArrivedAction,
+    milestoneInitialState,
+  );
   const [contributions, setContributions] = useState(initialContributions);
   const [summaryId, setSummaryId] = useState(initialSummaryId);
   const [deliveryFeeInput, setDeliveryFeeInput] = useState(
     centsToInput(initialDeliveryFeeCents),
   );
-  const [isConfirmed, setIsConfirmed] = useState(
-    initialStatus === "CONFIRMED",
-  );
-  const [graceEndsAt, setGraceEndsAt] = useState<string | null>(
-    initialGraceEndsAt,
-  );
-  const [now, setNow] = useState(() => Date.now());
-  const wasLockedRef = useRef<boolean | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const router = useRouter();
-  const graceUntilMs = graceEndsAt ? new Date(graceEndsAt).getTime() : null;
-  const inGrace =
-    isConfirmed && graceUntilMs !== null && graceUntilMs > now;
-  const isLocked = isConfirmed && !inGrace;
+  const onProgressRef = useRef(onProgress);
+  const handledCompleteRef = useRef<number | null>(null);
+  const handledOrderedRef = useRef<number | null>(null);
+  const handledArrivedRef = useRef<number | null>(null);
+  const canEdit = phase === "draft" || phase === "grace";
+  const inGrace = phase === "grace";
+
+  useEffect(() => {
+    onProgressRef.current = onProgress;
+  }, [onProgress]);
 
   useEffect(() => {
     setContributions(initialContributions);
@@ -122,39 +145,42 @@ export function OrderCard({
   }, [initialDeliveryFeeCents]);
 
   useEffect(() => {
-    setIsConfirmed(initialStatus === "CONFIRMED");
-    setGraceEndsAt(initialGraceEndsAt);
-    setNow(Date.now());
-  }, [initialStatus, initialSummaryId, initialGraceEndsAt]);
-
-  useEffect(() => {
-    if (!completeState.orderedAt) return;
-    setIsConfirmed(true);
-    setGraceEndsAt(completeState.graceEndsAt);
-    setNow(Date.now());
-  }, [completeState.orderedAt, completeState.graceEndsAt]);
-
-  useEffect(() => {
-    if (!isConfirmed || graceUntilMs === null) return;
-    if (graceUntilMs <= Date.now()) return;
-    const interval = window.setInterval(() => {
-      const next = Date.now();
-      setNow(next);
-      if (next >= graceUntilMs) window.clearInterval(interval);
-    }, 1000);
-    return () => window.clearInterval(interval);
-  }, [isConfirmed, graceUntilMs]);
-
-  useEffect(() => {
-    if (wasLockedRef.current === null) {
-      wasLockedRef.current = isLocked;
+    if (
+      !completeState.completedAt ||
+      handledCompleteRef.current === completeState.completedAt
+    ) {
       return;
     }
-    if (isLocked && !wasLockedRef.current) {
-      router.refresh();
+    handledCompleteRef.current = completeState.completedAt;
+    onProgressRef.current?.({
+      phase: "grace",
+      graceEndsAt: completeState.graceEndsAt,
+    });
+  }, [completeState.completedAt, completeState.graceEndsAt]);
+
+  useEffect(() => {
+    if (
+      !orderedState.at ||
+      !orderedState.phase ||
+      handledOrderedRef.current === orderedState.at
+    ) {
+      return;
     }
-    wasLockedRef.current = isLocked;
-  }, [isLocked, router]);
+    handledOrderedRef.current = orderedState.at;
+    onProgressRef.current?.({ phase: orderedState.phase });
+  }, [orderedState.at, orderedState.phase]);
+
+  useEffect(() => {
+    if (
+      !arrivedState.at ||
+      !arrivedState.phase ||
+      handledArrivedRef.current === arrivedState.at
+    ) {
+      return;
+    }
+    handledArrivedRef.current = arrivedState.at;
+    onProgressRef.current?.({ phase: arrivedState.phase });
+  }, [arrivedState.at, arrivedState.phase]);
 
   useEffect(() => {
     if (!state.item) return;
@@ -225,7 +251,7 @@ export function OrderCard({
   }
 
   function changeQuantity(item: OrderItemView, delta: 1 | -1) {
-    if (isLocked) return;
+    if (!canEdit) return;
     const mine = item.contributions.find(
       (entry) => entry.userId === currentUser.id,
     );
@@ -279,7 +305,7 @@ export function OrderCard({
   }
 
   function removeMyContribution(item: OrderItemView) {
-    if (isLocked) return;
+    if (!canEdit) return;
     const hasMine = item.contributions.some(
       (entry) => entry.userId === currentUser.id,
     );
@@ -298,7 +324,7 @@ export function OrderCard({
   }
 
   function updateItemPrice(item: OrderItemView, input: HTMLInputElement) {
-    if (isLocked) return;
+    if (!canEdit) return;
     const priceCents = inputToCents(input.value);
     if (priceCents === "invalid") {
       input.value = centsToInput(item.unitPriceCents);
@@ -335,10 +361,6 @@ export function OrderCard({
   );
   const receipts = buildUserReceipts(groupedItems, deliveryFeeCents);
   const symbol = currencySymbol(currency);
-  const graceSecondsLeft =
-    inGrace && graceUntilMs
-      ? Math.max(0, Math.ceil((graceUntilMs - now) / 1000))
-      : 0;
   const graceCountdown = `${Math.floor(graceSecondsLeft / 60)}:${String(
     graceSecondsLeft % 60,
   ).padStart(2, "0")}`;
@@ -355,24 +377,40 @@ export function OrderCard({
         </>
       }
       secondaryTab={
-        isLocked
+        phase === "done"
           ? "Done"
-          : inGrace
-            ? `Editing · ${graceCountdown}`
-            : `${groupedItems.length} ${groupedItems.length === 1 ? "item" : "items"} · ${totalQuantity} total`
+          : phase === "ordered"
+            ? "Ordered"
+            : phase === "awaiting"
+              ? "Call to order"
+              : inGrace
+                ? `Editing · ${graceCountdown}`
+                : `${groupedItems.length} ${groupedItems.length === 1 ? "item" : "items"} · ${totalQuantity} total`
       }
     >
       <div className="flex items-start justify-between gap-2">
         <p className="text-[11px] leading-4 text-on-surface-variant">
-          {isLocked
-            ? "This order is done."
-            : inGrace
-              ? `Order completed. You can still edit for ${graceCountdown}.`
-              : "Anyone can add items. Only you can remove what you added."}
+          {phase === "done"
+            ? "This order has arrived."
+            : phase === "ordered"
+              ? "Order placed. Mark it as here when it arrives."
+              : phase === "awaiting"
+                ? "Editing window closed. Call the restaurant to place the order."
+                : inGrace
+                  ? `Order completed. You can still edit for ${graceCountdown}.`
+                  : "Anyone can add items. Only you can remove what you added."}
         </p>
-        {isLocked ? (
+        {phase === "done" ? (
           <Badge variant="success" size="sm" className="shrink-0">
-            Done
+            Arrived
+          </Badge>
+        ) : phase === "ordered" ? (
+          <Badge variant="success" size="sm" className="shrink-0">
+            Ordered
+          </Badge>
+        ) : phase === "awaiting" ? (
+          <Badge variant="warning" size="sm" className="shrink-0">
+            Call to order
           </Badge>
         ) : inGrace ? (
           <Badge variant="warning" size="sm" className="shrink-0">
@@ -413,7 +451,7 @@ export function OrderCard({
                       Added by {contributors}
                     </p>
                   </div>
-                  {!isLocked && myQuantity > 0 ? (
+                  {canEdit && myQuantity > 0 ? (
                     <Button
                       type="button"
                       variant="ghost"
@@ -430,7 +468,7 @@ export function OrderCard({
 
                 <div className="mt-1.5 flex items-center justify-end gap-3">
                   <div className="flex min-w-0 items-center gap-1">
-                    {isLocked ? (
+                    {!canEdit ? (
                       <span className="text-[11px] font-semibold tabular-nums text-on-surface">
                         {item.unitPriceCents != null
                           ? formatMoney(item.unitPriceCents, currency)
@@ -474,7 +512,7 @@ export function OrderCard({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-0.5">
-                    {!isLocked ? (
+                    {canEdit ? (
                       <Button
                         type="button"
                         variant="ghost"
@@ -490,7 +528,7 @@ export function OrderCard({
                     <span className="w-6 text-center text-xs font-bold tabular-nums text-on-surface">
                       {item.quantity}
                     </span>
-                    {!isLocked ? (
+                    {canEdit ? (
                       <Button
                         type="button"
                         variant="soft"
@@ -502,7 +540,7 @@ export function OrderCard({
                         <Plus aria-hidden="true" />
                       </Button>
                     ) : null}
-                    {isLocked && item.unitPriceCents != null ? (
+                    {!canEdit && item.unitPriceCents != null ? (
                       <span className="ml-1 text-[11px] font-semibold tabular-nums text-on-surface-variant">
                         {formatMoney(
                           item.unitPriceCents * item.quantity,
@@ -518,7 +556,7 @@ export function OrderCard({
         </ul>
       )}
 
-      {!isLocked ? (
+      {canEdit ? (
         <form ref={formRef} action={action} className="mt-2.5 space-y-1.5">
           <input type="hidden" name="circleId" value={circleId} />
           <div className="flex items-center gap-1.5">
@@ -604,11 +642,11 @@ export function OrderCard({
                 placeholder="0.00"
                 value={deliveryFeeInput}
                 onChange={(event) => setDeliveryFeeInput(event.target.value)}
-                disabled={isLocked}
+                disabled={!canEdit}
                 className="h-8 w-full rounded-md border border-outline-variant bg-surface-container-lowest pl-5 pr-2 text-right text-xs font-semibold tabular-nums text-on-surface placeholder:text-on-surface-variant focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-default disabled:opacity-60"
               />
             </div>
-            {!isLocked ? (
+            {canEdit ? (
               <Button
                 type="submit"
                 size="sm"
@@ -725,43 +763,7 @@ export function OrderCard({
         </div>
       ) : null}
 
-      {isConfirmed ? (
-        isLocked ? (
-          <div className="mt-2.5 space-y-2">
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-success-container bg-success-container/40 px-2.5 py-2">
-              <span className="flex items-center gap-1.5 text-xs font-semibold text-on-success-container">
-                <CheckCircle2 className="size-4" aria-hidden="true" />
-                Done
-              </span>
-              <span className="text-[10px] text-on-surface-variant">
-                Order is locked
-              </span>
-            </div>
-            <form action={startNewOrderAction}>
-              <input type="hidden" name="circleId" value={circleId} />
-              <Button
-                type="submit"
-                size="sm"
-                variant="primary"
-                className="w-full"
-              >
-                <Plus aria-hidden="true" />
-                New order
-              </Button>
-            </form>
-          </div>
-        ) : (
-          <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-warning-container bg-warning-container/40 px-2.5 py-2">
-            <span className="flex items-center gap-1.5 text-xs font-semibold text-on-warning-container">
-              <CheckCircle2 className="size-4" aria-hidden="true" />
-              Editing window
-            </span>
-            <span className="text-sm font-bold tabular-nums text-on-warning-container">
-              {graceCountdown}
-            </span>
-          </div>
-        )
-      ) : (
+      {phase === "draft" ? (
         <form action={completeAction} className="mt-2.5 space-y-1.5">
           <input type="hidden" name="circleId" value={circleId} />
           <input type="hidden" name="summaryId" value={summaryId ?? ""} />
@@ -785,6 +787,96 @@ export function OrderCard({
             </p>
           ) : null}
         </form>
+      ) : phase === "grace" ? (
+        <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-warning-container bg-warning-container/40 px-2.5 py-2">
+          <span className="flex items-center gap-1.5 text-xs font-semibold text-on-warning-container">
+            <CheckCircle2 className="size-4" aria-hidden="true" />
+            Editing window
+          </span>
+          <span className="text-sm font-bold tabular-nums text-on-warning-container">
+            {graceCountdown}
+          </span>
+        </div>
+      ) : phase === "awaiting" ? (
+        <form action={orderedAction} className="mt-2.5 space-y-1.5">
+          <input type="hidden" name="circleId" value={circleId} />
+          <input type="hidden" name="summaryId" value={summaryId ?? ""} />
+          <p className="text-[10px] leading-4 text-on-surface-variant">
+            Call the restaurant and place the order, then mark it here.
+          </p>
+          <Button
+            type="submit"
+            size="sm"
+            variant="primary"
+            className="w-full"
+            disabled={orderedPending || !summaryId}
+          >
+            <PhoneCall aria-hidden="true" />
+            {orderedPending ? "Saving..." : "Order placed"}
+          </Button>
+          {orderedState.error ? (
+            <p className="flex items-center gap-1 text-[11px] text-error">
+              <AlertCircle className="size-3.5" aria-hidden="true" />
+              {orderedState.error}
+            </p>
+          ) : null}
+        </form>
+      ) : phase === "ordered" ? (
+        <div className="mt-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-success-container bg-success-container/40 px-2.5 py-2">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-on-success-container">
+              <PhoneCall className="size-4" aria-hidden="true" />
+              Order placed
+            </span>
+            <span className="text-[10px] text-on-surface-variant">
+              Waiting for it to arrive
+            </span>
+          </div>
+          <form action={arrivedAction} className="space-y-1.5">
+            <input type="hidden" name="circleId" value={circleId} />
+            <input type="hidden" name="summaryId" value={summaryId ?? ""} />
+            <Button
+              type="submit"
+              size="sm"
+              variant="primary"
+              className="w-full"
+              disabled={arrivedPending || !summaryId}
+            >
+              <PackageCheck aria-hidden="true" />
+              {arrivedPending ? "Saving..." : "Order is here"}
+            </Button>
+            {arrivedState.error ? (
+              <p className="flex items-center gap-1 text-[11px] text-error">
+                <AlertCircle className="size-3.5" aria-hidden="true" />
+                {arrivedState.error}
+              </p>
+            ) : null}
+          </form>
+        </div>
+      ) : (
+        <div className="mt-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-success-container bg-success-container/40 px-2.5 py-2">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-on-success-container">
+              <PackageCheck className="size-4" aria-hidden="true" />
+              Order is here
+            </span>
+            <span className="text-[10px] text-on-surface-variant">
+              Order is locked
+            </span>
+          </div>
+          <form action={startNewOrderAction}>
+            <input type="hidden" name="circleId" value={circleId} />
+            <Button
+              type="submit"
+              size="sm"
+              variant="primary"
+              className="w-full"
+            >
+              <Plus aria-hidden="true" />
+              New order
+            </Button>
+          </form>
+        </div>
       )}
     </DoubleTabCard>
   );

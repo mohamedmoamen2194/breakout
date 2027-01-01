@@ -60,6 +60,11 @@ function parsePriceCents(value: unknown): number | null {
   if (typeof value !== "string") return null;
   let text = normalizeDigits(value).trim();
   if (!text) return null;
+  const multiPriceParts = text
+    .split(/[/|،؛]/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (multiPriceParts.length > 1) return null;
   text = text.replace(/[^\d.,-]/g, "");
   if (!text || text.includes("-")) return null;
   if (text.includes(",") && text.includes(".")) {
@@ -79,11 +84,20 @@ const rawMenuItemSchema = z.object({
   description: z.unknown().optional(),
   price: z.unknown().optional(),
   priceCents: z.unknown().optional(),
+  size: z.unknown().optional(),
+  sizes: z.unknown().optional(),
+  variants: z.unknown().optional(),
+  options: z.unknown().optional(),
+  prices: z.unknown().optional(),
+  priceBySize: z.unknown().optional(),
 });
 
 const rawMenuSectionSchema = z.object({
   title: z.unknown().optional(),
   items: z.unknown().optional(),
+  sizes: z.unknown().optional(),
+  columns: z.unknown().optional(),
+  sizeColumns: z.unknown().optional(),
 });
 
 const rawMenuSchema = z.object({
@@ -107,6 +121,208 @@ function unwrapMenuPayload(parsed: unknown): unknown {
     }
   }
   return parsed;
+}
+
+type RawVariant = { label: string; price: unknown };
+
+function stringValue(value: unknown): string | null {
+  if (typeof value === "string") return optionalText(value);
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return String(value);
+  }
+  return null;
+}
+
+function extractPriceValue(value: unknown): unknown {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const record = value as Record<string, unknown>;
+    if (record.price !== undefined) return record.price;
+    if (record.priceCents !== undefined) return record.priceCents;
+  }
+  return value;
+}
+
+function labeledVariants(value: unknown): RawVariant[] {
+  if (!value) return [];
+  if (Array.isArray(value)) {
+    const variants: RawVariant[] = [];
+    for (const entry of value) {
+      if (!entry || typeof entry !== "object") continue;
+      const record = entry as Record<string, unknown>;
+      const label =
+        stringValue(record.label) ??
+        stringValue(record.name) ??
+        stringValue(record.size) ??
+        stringValue(record.title) ??
+        stringValue(record.variant);
+      if (!label) continue;
+      const rawPrice =
+        record.price !== undefined
+          ? record.price
+          : record.priceCents !== undefined
+            ? record.priceCents
+            : record.value;
+      variants.push({ label, price: extractPriceValue(rawPrice) });
+    }
+    return variants;
+  }
+  if (typeof value === "object") {
+    const variants: RawVariant[] = [];
+    for (const [key, entry] of Object.entries(
+      value as Record<string, unknown>,
+    )) {
+      const label = optionalText(key);
+      if (!label) continue;
+      variants.push({ label, price: extractPriceValue(entry) });
+    }
+    return variants;
+  }
+  return [];
+}
+
+function sizeLabels(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value
+      .map(stringValue)
+      .filter((label): label is string => label !== null);
+  }
+  if (typeof value === "string") {
+    const trimmed = optionalText(value);
+    if (!trimmed) return [];
+    const parts = trimmed
+      .split(/[/|،,;]/)
+      .map((part) => optionalText(part))
+      .filter((part): part is string => part !== null);
+    return parts.length > 0 ? parts : [trimmed];
+  }
+  if (value && typeof value === "object") {
+    return Object.keys(value)
+      .map((key) => optionalText(key))
+      .filter((label): label is string => label !== null);
+  }
+  return [];
+}
+
+function multiPrices(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  if (typeof value === "string") {
+    const text = normalizeDigits(value).trim();
+    const parts = text
+      .split(/[/|،;]/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    return parts.length > 1 ? parts : [];
+  }
+  if (value && typeof value === "object") {
+    return Object.values(value as Record<string, unknown>);
+  }
+  return [];
+}
+
+function collectItemVariants(
+  item: z.infer<typeof rawMenuItemSchema>,
+  sectionSizes: string[],
+): RawVariant[] {
+  const alignMissingPrices = (variants: RawVariant[]): RawVariant[] => {
+    if (!variants.some((variant) => variant.price === undefined)) {
+      return variants;
+    }
+    const prices = multiPrices(
+      item.prices !== undefined ? item.prices : item.price,
+    );
+    if (prices.length !== variants.length) return variants;
+    return variants.map((variant, index) => ({
+      label: variant.label,
+      price:
+        variant.price !== undefined
+          ? variant.price
+          : extractPriceValue(prices[index]),
+    }));
+  };
+
+  for (const source of [item.variants, item.options, item.priceBySize]) {
+    const variants = labeledVariants(source);
+    if (variants.length > 0) return alignMissingPrices(variants);
+  }
+
+  const labeledFromSizes = labeledVariants(
+    item.sizes ?? item.variants ?? item.options,
+  );
+  const itemSizes =
+    sizeLabels(item.sizes).length > 0
+      ? sizeLabels(item.sizes)
+      : sizeLabels(item.variants).length > 0
+        ? sizeLabels(item.variants)
+        : sizeLabels(item.options);
+  const labels =
+    labeledFromSizes.length > 0
+      ? labeledFromSizes.map((variant) => variant.label)
+      : itemSizes.length > 0
+        ? itemSizes
+        : sectionSizes;
+  const labelsFromItem = itemSizes.length > 0;
+
+  const rawPriceSource =
+    item.prices !== undefined
+      ? item.prices
+      : item.price !== undefined
+        ? item.price
+        : item.priceCents;
+
+  if (labeledFromSizes.length > 0) {
+    const aligned = alignMissingPrices(labeledFromSizes);
+    if (aligned.every((variant) => variant.price !== undefined)) {
+      return aligned;
+    }
+  }
+
+  if (labels.length > 0) {
+    const prices = multiPrices(rawPriceSource);
+    if (prices.length === labels.length) {
+      return labels.map((label, index) => ({
+        label,
+        price: extractPriceValue(prices[index]),
+      }));
+    }
+    if (labeledFromSizes.length > 0) {
+      return alignMissingPrices(labeledFromSizes);
+    }
+    if (labels.length === 1) {
+      return [{ label: labels[0], price: extractPriceValue(rawPriceSource) }];
+    }
+    if (labelsFromItem) {
+      return labels.map((label) => ({ label, price: undefined }));
+    }
+  }
+
+  const priceMapVariants = labeledVariants(item.prices ?? item.price);
+  if (priceMapVariants.length > 0) return priceMapVariants;
+
+  const singleSize = stringValue(item.size);
+  if (singleSize) {
+    return [
+      {
+        label: singleSize,
+        price: extractPriceValue(
+          item.price !== undefined ? item.price : item.priceCents,
+        ),
+      },
+    ];
+  }
+
+  return [];
+}
+
+function combineSizeWithName(size: string, name: string): string {
+  const sizeText = optionalText(size);
+  if (!sizeText) return name;
+  const escaped = sizeText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(
+    `(^|[\\s\\-–—(])${escaped}($|[\\s\\-–—)])`,
+    "i",
+  );
+  if (pattern.test(name)) return name;
+  return `${sizeText} ${name}`;
 }
 
 function normalizeMenuPayload(parsed: unknown): OcrMenuPage {
@@ -139,6 +355,11 @@ function normalizeMenuPayload(parsed: unknown): OcrMenuPage {
     const rawItems = Array.isArray(sectionParsed.data.items)
       ? sectionParsed.data.items
       : [];
+    const sectionSizes = sizeLabels(
+      sectionParsed.data.sizeColumns ??
+        sectionParsed.data.columns ??
+        sectionParsed.data.sizes,
+    );
     const items: OcrMenuPage["sections"][number]["items"] = [];
 
     for (const rawItem of rawItems) {
@@ -148,19 +369,37 @@ function normalizeMenuPayload(parsed: unknown): OcrMenuPage {
         typeof itemParsed.data.name === "string" ? itemParsed.data.name : null,
       );
       if (!name) continue;
+      const description = optionalText(
+        typeof itemParsed.data.description === "string"
+          ? itemParsed.data.description
+          : null,
+      );
+      const variants = collectItemVariants(itemParsed.data, sectionSizes);
+
+      if (variants.length > 0) {
+        const seen = new Set<string>();
+        for (const variant of variants) {
+          const fullName = combineSizeWithName(variant.label, name);
+          const key = fullName.toLocaleLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          items.push({
+            name: fullName.slice(0, 120),
+            description,
+            priceCents: parsePriceCents(variant.price),
+          });
+        }
+        continue;
+      }
+
       const priceValue =
         itemParsed.data.price !== undefined
           ? itemParsed.data.price
           : itemParsed.data.priceCents;
-      const priceCents = parsePriceCents(priceValue);
       items.push({
         name,
-        description: optionalText(
-          typeof itemParsed.data.description === "string"
-            ? itemParsed.data.description
-            : null,
-        ),
-        priceCents,
+        description,
+        priceCents: parsePriceCents(priceValue),
       });
     }
 
@@ -219,6 +458,17 @@ Only include items that are actually visible. Group items into their visible sec
 For currency, return a valid 3-letter ISO code (for example EGP, SAR, USD) only when it is clear; otherwise null.
 If a name or restaurant name is not visible, use null.
 
+SIZE COLUMNS AND SIZE VARIANTS (very important):
+- Many menus list sizes as columns or price columns, such as S / M / L / XL, Small / Medium / Large, Regular / Large, 1 / 2 / 3, cups/pieces/grams, or Arabic labels like صغير / وسط / كبير / جامبو, or any other size indication in any language or layout.
+- For every item that has multiple sizes or multiple size prices, create ONE SEPARATE ITEM for EACH size. Do not merge sizes into one item and do not drop any size.
+- Name each size item by putting the size label BEFORE the base item name, repeated for every size. Examples: "S Shawarma", "M Shawarma", "L Shawarma"; "شاورما صغير", "شاورما وسط", "شاورما كبير"; "Medium Pizza", "Large Pizza"; "1 Piece Chicken", "2 Piece Chicken".
+- Each size item must carry the exact price from that size's own column or price slot. Match the column header to the price carefully. Never reuse one size's price for another size, and never lose a price that is visible.
+- If a size's price is visible, return it as a number; if that specific size has no visible price, use null for that size only.
+- If the menu shows size columns WITHOUT repeating the size header on every row, still map each price to its column header and output all sizes as separate named items with their prices.
+- If an item has only one price and no size indication, return it once with its plain name and no size prefix.
+- Do not create a section for size headers or "Sizes" columns; keep the item under its normal section.
+
+Always expand sizes into separate items inside the items array as described above; never leave sizes unexpanded.
 Return only this JSON object and no markdown:
 {
   "name": string | null,

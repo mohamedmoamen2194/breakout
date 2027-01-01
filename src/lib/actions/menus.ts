@@ -6,7 +6,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/current-user";
 import { isValidCurrency, type MenuDraftInput } from "@/lib/menu-types";
-import { getOrderPhase } from "@/lib/order-lifecycle";
+import { getOrderPhase, isOrderEditable } from "@/lib/order-lifecycle";
 
 export type SaveMenuResult = {
   error: string | null;
@@ -297,7 +297,13 @@ export async function selectOrderMenuAction(
     db.groupOrderSummary.findFirst({
       where: { circleId: parsed.data.circleId },
       orderBy: { createdAt: "desc" },
-      select: { id: true, status: true, completedAt: true },
+      select: {
+        id: true,
+        status: true,
+        completedAt: true,
+        orderedAt: true,
+        arrivedAt: true,
+      },
     }),
   ]);
 
@@ -312,14 +318,17 @@ export async function selectOrderMenuAction(
     return { error: "That menu is no longer available.", summaryId: null };
   }
 
-  if (
-    currentOrder &&
-    getOrderPhase(currentOrder.status, currentOrder.completedAt) === "done"
-  ) {
-    return {
-      error: "This order is done. Click New order to start another one.",
-      summaryId: null,
-    };
+  if (currentOrder) {
+    const currentPhase = getOrderPhase(currentOrder);
+    if (!isOrderEditable(currentPhase)) {
+      return {
+        error:
+          currentPhase === "done"
+            ? "This order is done. Click New order to start another one."
+            : "This order is locked. Wait for it to arrive, then start a new order.",
+        summaryId: null,
+      };
+    }
   }
 
   const summary = currentOrder

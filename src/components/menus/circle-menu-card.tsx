@@ -22,7 +22,7 @@ import {
   type OrderActionState,
 } from "@/lib/actions/orders";
 import { selectOrderMenuAction } from "@/lib/actions/menus";
-import type { OrderPhase } from "@/lib/order-lifecycle";
+import { isOrderEditable, type OrderPhase } from "@/lib/order-lifecycle";
 import {
   countMenuItems,
   type MenuItemView,
@@ -59,7 +59,7 @@ export function CircleMenuCard({
   className?: string;
 }) {
   const router = useRouter();
-  const orderLocked = orderPhase === "done";
+  const orderLocked = !isOrderEditable(orderPhase);
   const propSelectedId = selectedMenu?.id ?? null;
   const [pickedMenuId, setPickedMenuId] = useState(propSelectedId);
   const [choosing, setChoosing] = useState(false);
@@ -131,7 +131,7 @@ export function CircleMenuCard({
   async function chooseMenu(menu: MenuView) {
     if (selectingMenuId) return;
     if (orderLocked) {
-      setChooserError("This order is done. Click New order to start another one.");
+      setChooserError("This order is locked. Wait for it to arrive, then start a new order.");
       return;
     }
     setChooserError(null);
@@ -163,7 +163,7 @@ export function CircleMenuCard({
   async function handleAddItem(key: string, item: MenuItemView) {
     if (addingKey) return;
     if (orderLocked) {
-      setAddError("This order is done. Click New order to start another one.");
+      setAddError("This order is locked. Wait for it to arrive, then start a new order.");
       return;
     }
     setAddError(null);
@@ -473,7 +473,7 @@ export function CircleMenuCard({
           <div className="space-y-3">
             {orderLocked ? (
               <p className="text-[11px] leading-4 text-on-surface-variant">
-                This order is done. Click New order to choose a menu.
+                This order is locked. Wait for it to arrive, then start a new order.
               </p>
             ) : (
               <>

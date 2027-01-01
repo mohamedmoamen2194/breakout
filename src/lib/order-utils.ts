@@ -43,6 +43,7 @@ export type OrderHistoryOrder = {
   currency: string;
   deliveryFeeCents: number | null;
   completedAt: string | null;
+  arrivedAt: string | null;
   createdAt: string;
   menuName: string | null;
   restaurantName: string | null;
